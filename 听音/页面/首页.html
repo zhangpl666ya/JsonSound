@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>JsonSound</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="共用.css">
+<style>
+  :root {
+    --bg: #eef2f5;
+    --card: #ffffff;
+    --line: rgba(24, 34, 48, 0.08);
+    --line-strong: rgba(24, 34, 48, 0.16);
+    --dark: #16202c;
+    --muted: #64748b;
+    --red: #ef3e36;
+    --blue: #1d63eb;
+  }
+  body {
+    overflow-y: auto;
+    overflow-x: hidden;
+    background:
+      radial-gradient(920px 420px at 12% -8%, rgba(29, 99, 235, 0.07), transparent 65%),
+      radial-gradient(760px 380px at 90% -6%, rgba(239, 62, 54, 0.06), transparent 60%),
+      var(--bg);
+    color: var(--dark);
+  }
+  main {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 34px 36px 56px;
+  }
+
+  /* 顶部品牌与导航栏 */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 16px 20px;
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    box-shadow: 0 6px 24px rgba(22, 32, 44, 0.045);
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-right: 6px;
+  }
+  .logo {
+    width: 42px;
+    height: 42px;
+    flex: none;
+    border-radius: 11px;
+    box-shadow: 0 2px 8px rgba(22, 32, 44, 0.08);
+  }
+  .brandText { display: flex; flex-direction: column; line-height: 1.25; }
+  .brandText h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; color: var(--dark); }
+  .brandText span { font-size: 12px; color: var(--muted); }
+
+  #tabs {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    background: #e9eef3;
+    border-radius: 11px;
+  }
+  #tabs button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+    background: transparent;
+    color: #475569;
+    transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+  }
+  #tabs button:hover { color: var(--dark); }
+  #tabs button.on {
+    background: #fff;
+    color: var(--dark);
+    box-shadow: 0 2px 6px rgba(22, 32, 44, 0.09);
+  }
+  #tabs .cnt {
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: rgba(22, 32, 44, 0.08);
+    color: #475569;
+  }
+  #tabs button.on .cnt { background: rgba(29, 99, 235, 0.12); color: var(--blue); }
+
+  .tools {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .searchWrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .searchWrap svg {
+    position: absolute;
+    left: 11px;
+    width: 15px;
+    height: 15px;
+    fill: #94a3b8;
+    pointer-events: none;
+  }
+  #q {
+    width: 210px;
+    height: 38px;
+    padding: 0 12px 0 33px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: #f8fafc;
+    color: var(--dark);
+    font-size: 13px;
+    outline: none;
+    transition: border-color .15s, background .15s, box-shadow .15s;
+  }
+  #q:focus {
+    background: #fff;
+    border-color: rgba(29, 99, 235, 0.45);
+    box-shadow: 0 0 0 3px rgba(29, 99, 235, 0.1);
+  }
+  #pick {
+    height: 38px;
+    padding: 0 18px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+    background: var(--dark);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: 0 3px 10px rgba(22, 32, 44, 0.16);
+    transition: transform .14s ease, background .14s ease, box-shadow .14s ease;
+  }
+  #pick:hover { background: #263547; transform: translateY(-1px); box-shadow: 0 5px 14px rgba(22, 32, 44, 0.22); }
+
+  /* 子标题与提示栏 */
+  .subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 4px 14px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .subhead b { color: var(--dark); font-size: 14px; }
+  .hint { display: inline-flex; align-items: center; gap: 6px; }
+  .hint i { width: 7px; height: 7px; border-radius: 50%; background: var(--blue); display: inline-block; }
+
+  /* 卡片通用样式 */
+  .one { position: relative; }
+  .go {
+    display: grid;
+    width: 100%;
+    height: auto;
+    padding: 0;
+    text-align: left;
+    white-space: normal;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 2px 8px rgba(22, 32, 44, 0.04);
+    overflow: hidden;
+    transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+  }
+  .go:hover:not(:disabled) {
+    transform: translateY(-3px);
+    border-color: rgba(29, 99, 235, 0.38);
+    box-shadow: 0 12px 28px rgba(22, 32, 44, 0.1);
+    background: #fff;
+  }
+  .gone .go { opacity: .52; }
+  .go .text { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 16px; }
+  .titleRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .titleRow b {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--dark);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .metaRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .pill {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: #f1f5f9;
+    color: #334155;
+    font-weight: 600;
+    font-size: 11.5px;
+  }
+  .pill.bad { background: #fef2f2; color: #b91c1c; }
+  .pathNote {
+    font-size: 11.5px;
+    color: #94a3b8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 移除按钮 */
+  .drop {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 14px;
+    line-height: 1;
+    background: rgba(22, 32, 44, 0.72);
+    color: #fff;
+    opacity: 0;
+    backdrop-filter: blur(4px);
+    transition: opacity .15s, background .15s, transform .15s;
+  }
+  .drop:hover { background: var(--red); transform: scale(1.06); }
+  .one:hover .drop, .drop:focus-visible { opacity: 1; }
+
+  /* 编曲卡片：横向 16:10，完美呈现编曲时间轴 */
+  .arr #list {
+    display: grid;
+    gap: 18px;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  }
+  .arr .picWrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    background: #f8fafc;
+    border-bottom: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .arr .pic {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: left top;
+    display: block;
+    transition: transform .25s ease;
+  }
+  .arr .go:hover:not(:disabled) .pic { transform: scale(1.02); }
+  .arr .picEmpty {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, #f8fafc, #eef2f6);
+    color: #94a3b8;
+    font-size: 12.5px;
+  }
+
+  /* 听音卡片：精致横向声波条卡片 */
+  .song #list {
+    display: grid;
+    gap: 12px;
+  }
+  .song .go {
+    grid-template-columns: minmax(220px, 2fr) minmax(260px, 3fr);
+    align-items: center;
+    min-height: 86px;
+  }
+  .song .picWrap {
+    height: 76px;
+    margin: 8px 14px 8px 0;
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: #f8fafc;
+    border: 1px solid rgba(24, 34, 48, 0.05);
+    display: flex;
+    align-items: center;
+  }
+  .song .pic {
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    display: block;
+  }
+
+  /* 空状态 */
+  #none {
+    margin-top: 24px;
+    padding: 64px 24px;
+    text-align: center;
+    background: rgba(255, 255, 255, 0.72);
+    border: 1.5px dashed var(--line-strong);
+    border-radius: 16px;
+    color: var(--muted);
+  }
+  #none b { display: block; font-size: 16px; color: var(--dark); margin-bottom: 6px; }
+  #none p { margin: 0 0 18px; font-size: 13.5px; }
+  #none button {
+    height: 36px;
+    padding: 0 18px;
+    border-radius: 9px;
+    background: var(--dark);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  /* 拖入文件时的磨砂浮层 */
+  #dropmask {
+    position: fixed;
+    inset: 14px;
+    z-index: 99;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(8px);
+    border: 2.5px dashed var(--blue);
+    border-radius: 18px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .15s ease;
+  }
+  #dropmask.show { opacity: 1; }
+  #dropmask div { text-align: center; }
+  #dropmask b { display: block; font-size: 20px; color: var(--dark); margin-bottom: 6px; }
+  #dropmask span { font-size: 13.5px; color: var(--muted); }
+</style>
+
+<main>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 100 100" aria-hidden="true">
+        <defs>
+          <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff"/>
+            <stop offset="100%" stop-color="#eef2f6"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="96" height="96" rx="22" fill="url(#g)" stroke="#d6dde5" stroke-width="2.5"/>
+        <path d="M27 25 C21 25 19 28 19 35 L19 42 C19 47 17 49 14 50 C17 51 19 53 19 58 L19 65 C19 72 21 75 27 75" fill="none" stroke="#182230" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M73 25 C79 25 81 28 81 35 L81 42 C81 47 83 49 86 50 C83 51 81 53 81 58 L81 65 C81 72 79 75 73 75" fill="none" stroke="#182230" stroke-width="4.5" stroke-linecap="round"/>
+        <rect x="28" y="41" width="5.5" height="18" rx="2.75" fill="#ccd5df"/>
+        <rect x="37.5" y="34" width="5.5" height="32" rx="2.75" fill="#98a6b5"/>
+        <rect x="47.25" y="25" width="5.5" height="50" rx="2.75" fill="#ef3e36"/>
+        <rect x="57" y="34" width="5.5" height="32" rx="2.75" fill="#98a6b5"/>
+        <rect x="66.5" y="41" width="5.5" height="18" rx="2.75" fill="#ccd5df"/>
+        <path d="M63 22 L64.8 25.2 L68 27 L64.8 28.8 L63 32 L61.2 28.8 L58 27 L61.2 25.2 Z" fill="#1d63eb"/>
+      </svg>
+      <div class="brandText">
+        <h1>JsonSound</h1>
+        <span>AI 声音分析与分层编曲</span>
+      </div>
+    </div>
+
+    <div id="tabs" role="tablist">
+      <button id="t-ting" class="on">听音 <span id="c-ting" class="cnt">0</span></button>
+      <button id="t-bian">编曲 <span id="c-bian" class="cnt">0</span></button>
+    </div>
+
+    <div class="tools">
+      <div class="searchWrap">
+        <svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.74 13.31l4.22 4.22 1.41-1.41-4.22-4.22A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/></svg>
+        <input id="q" type="search" placeholder="筛选最近打开…">
+      </div>
+      <button id="pick"></button>
+    </div>
+  </header>
+
+  <div class="subhead">
+    <b id="secTitle">最近打开</b>
+    <span class="hint"><i></i>支持直接拖入音频文件或 编曲.json（Ctrl+O 快捷打开）</span>
+  </div>
+
+  <div id="list"></div>
+
+  <div id="none" hidden>
+    <b id="noneTitle"></b>
+    <p id="noneDesc"></p>
+    <button id="noneBtn"></button>
+  </div>
+</main>
+
+<div id="dropmask">
+  <div>
+    <b>松手即可打开</b>
+    <span>音频文件自动进「听音」 · 编曲.json 自动进「编曲」</span>
+  </div>
+</div>
+
+<script type="module">
+  const $ = id => document.getElementById(id), host = window.chrome.webview, say = x => host.postMessage(x);
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+  const day = t => new Date(t).setHours(0, 0, 0, 0);
+  const when = t => {
+    const d = new Date(t), n = Math.round((day(Date.now()) - day(t)) / 864e5);
+    const hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return n === 0 ? `今天 ${hm}` : n === 1 ? `昨天 ${hm}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+  };
+
+  let state = { 名: 'JsonSound', 当前: '听音', 听音: [], 编曲: [] };
+  let cur = '听音';
+
+  $('t-ting').onclick = () => say({ 切: '听音' });
+  $('t-bian').onclick = () => say({ 切: '编曲' });
+  $('pick').onclick = $('noneBtn').onclick = () => say({ 选: cur });
+  $('q').oninput = () => render();
+
+  addEventListener('keydown', e => {
+    if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); say({ 选: cur }); }
+    if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
+  });
+
+  let dragDepth = 0;
+  addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('dropmask').classList.add('show'); });
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('dropmask').classList.remove('show'); });
+  addEventListener('drop', e => {
+    e.preventDefault(); dragDepth = 0; $('dropmask').classList.remove('show');
+    if (e.dataTransfer.files.length) host.postMessageWithAdditionalObjects('drop', e.dataTransfer.files);
+  });
+
+  function render() {
+    cur = state.当前 === '编曲' ? '编曲' : '听音';
+    const arr = cur === '编曲';
+    const raw = (arr ? state.编曲 : state.听音) ?? [];
+    const kw = $('q').value.trim().toLowerCase();
+    const list = kw ? raw.filter(x => x.路径.toLowerCase().includes(kw) || (x.说 ?? '').toLowerCase().includes(kw)) : raw;
+
+    document.title = state.名 || 'JsonSound';
+    $('t-ting').classList.toggle('on', !arr);
+    $('t-bian').classList.toggle('on', arr);
+    $('c-ting').textContent = (state.听音 ?? []).length;
+    $('c-bian').textContent = (state.编曲 ?? []).length;
+    document.body.className = arr ? 'arr' : 'song';
+
+    $('secTitle').textContent = arr ? `编曲工程（${list.length}）` : `听过的歌（${list.length}）`;
+    $('pick').textContent = arr ? '＋ 打开编曲' : '＋ 听一首新歌';
+    $('q').placeholder = arr ? '筛选编曲工程…' : '筛选听过的歌…';
+
+    $('none').hidden = list.length > 0;
+    if (!list.length) {
+      $('noneTitle').textContent = kw ? '没有匹配的项目' : (arr ? '还没有打开过编曲工程' : '还没有听过歌');
+      $('noneDesc').textContent = kw ? '换个关键词试试，或清空筛选框' : (arr ? '让 AI 写好 编曲.json 后，直接拖进这里或点下方按钮打开' : '选一首 mp3 / wav / mp4，听过的歌会自动保存在这里');
+      $('noneBtn').textContent = arr ? '打开编曲.json' : '选择一首歌';
+      $('noneBtn').hidden = !!kw;
+    }
+
+    $('list').replaceChildren(...list.map(x => {
+      const parts = x.路径.split('\\'), file = parts.pop(), stem = file.replace(/\.[^.]+$/, ''), folder = parts.pop() ?? '';
+      const parentDir = parts.slice(-2).join(' / ');
+      const title = arr ? (stem === '编曲' ? folder : `${folder} · ${stem}`) : stem;
+
+      const one = el('div', x.在 ? 'one' : 'one gone');
+      const go = el('button', 'go');
+      const picWrap = el('div', 'picWrap');
+      if (x.图) {
+        const pic = el('img', 'pic'); pic.src = x.图; pic.alt = ''; picWrap.append(pic);
+      } else {
+        picWrap.append(el('div', 'picEmpty', arr ? '打开后生成编曲预览' : '声波预览'));
+      }
+
+      const text = el('div', 'text');
+      const titleRow = el('div', 'titleRow'); titleRow.append(el('b', '', title));
+      const metaRow = el('div', 'metaRow');
+      if (!x.在) metaRow.append(el('span', 'pill bad', '原文件已移动或删除'));
+      else if (x.说) metaRow.append(el('span', 'pill', x.说));
+      metaRow.append(el('span', '', when(x.时)));
+      const pathNote = el('div', 'pathNote', parentDir ? `${parentDir} / ${arr ? folder : file}` : x.路径);
+
+      text.append(titleRow, metaRow, pathNote);
+      go.title = x.路径;
+      go.disabled = !x.在;
+      go.append(...(arr ? [picWrap, text] : [text, picWrap]));
+      go.onclick = () => say({ 打开: x.路径, 类: cur });
+
+      const drop = el('button', 'drop', '×');
+      drop.title = '从列表移除（不删原文件）';
+      drop.onclick = ev => { ev.stopPropagation(); say({ 拿掉: x.路径, 类: cur }); };
+
+      one.append(go, drop);
+      return one;
+    }));
+  }
+
+  host.addEventListener('message', e => {
+    const d = e.data;
+    if (!d || (!Array.isArray(d.听音) && !Array.isArray(d.编曲))) return;
+    state = d;
+    render();
+  });
+  say('ready');
+</script>
+</html>

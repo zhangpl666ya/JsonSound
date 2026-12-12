@@ -1,0 +1,18 @@
+# junction to ../音画/环境 (python env)
+/环境
+/环境/
+__pycache__/
+*.pyc
+Thumbs.db
+Desktop.ini
+*.log
+bin/
+obj/
+node_modules/
+# model weights & generated audio
+*.ckpt
+*.wav
+*.mp3
+*.mp4
+*.flac
+自测/出/

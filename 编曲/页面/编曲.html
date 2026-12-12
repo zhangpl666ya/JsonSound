@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>编曲</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/共用/共用.css">
+<link rel="stylesheet" href="编曲.css">
+<header class="card">
+  <button class="home" title="回到 JsonSound 列表" hidden><svg viewBox="0 0 24 24"><path d="M14.500 5 7.500 12l7 7 1.600-1.600L10.700 12l5.400-5.400z"/></svg>列表</button>
+  <button id="play" class="round main" aria-label="播放" title="播放／停（空格）"></button>
+  <div id="song"><b id="name"></b><span id="facts" class="quiet"></span></div>
+  <div id="where"><span>第</span><b id="bar">1</b><span>小节</span><b id="beat">1</b><span>拍</span></div>
+  <div id="stepbar" role="tablist" aria-label="试听阶段">
+    <button data-step="1" title="1 循环：最满的几小节，一层一层叠起来听">1</button>
+    <button data-step="2" title="2 旋律：主旋律＋和弦铺满整首">2</button>
+    <button data-step="3" title="3 段落：排好段落，不含点缀与停">3</button>
+    <button data-step="4" title="4 点缀：加上点缀和停">4</button>
+    <button data-step="5" class="main" title="5 成品：实时分轨混音／母带成品">成品</button>
+  </div>
+  <div id="side">
+    <span id="state" class="quiet"></span>
+    <button id="genStems" class="accent" hidden title="当前工程缺少出/听/分轨文件，点此重新出声以启用独奏、静音和实时电平">生成分轨</button>
+    <button id="saveMix" class="accent" hidden title="把刚才实时调好的音量写进 编曲.json 并重新出成品">保存混音</button>
+    <button id="resetMix" hidden title="恢复到上次保存的音量">还原</button>
+    <button id="undo" title="退回上一次改动之前（开关层、混音、留言都算一次）">撤销</button>
+  </div>
+</header>
+
+<section id="stage" class="card">
+  <div id="film" hidden><video id="video" muted playsinline preload="auto"></video></div>
+  <div id="stageRight">
+    <div class="minibar">
+      <span id="nowbadge" class="badge" hidden>成品（实时分轨）</span>
+      <span id="sync" class="badge sync" hidden></span>
+      <span id="loopbadge" class="badge loop" hidden></span>
+      <button id="clearLoop" hidden title="取消局部循环">取消循环</button>
+      <div class="zoomctl">
+        <button id="zOut" title="缩小时间轴">－</button>
+        <button id="zFit" title="一屏看全曲">全览</button>
+        <button id="zIn" title="放大时间轴">＋</button>
+        <label class="follow" title="播放时画面自动跟随红线滚动"><input type="checkbox" id="follow" checked>跟随</label>
+      </div>
+    </div>
+    <canvas id="overview" aria-label="全曲进度：点按或左右拖动直接定位播放线"></canvas>
+    <div id="loopbox" hidden>
+      <span class="subcap">第 1 步循环（一层层加）：</span>
+      <div id="loop"></div>
+    </div>
+    <div id="syncbar" hidden>
+      <span class="subcap">画面卡点：</span>
+      <div id="syncList"></div>
+    </div>
+  </div>
+</section>
+
+<section id="arr" class="card">
+  <div id="arrHead">
+    <div id="namesHead">
+      <span title="点 M 静音 / S 独奏 / 拖推子实时听">轨道</span>
+    </div>
+    <div id="rulerWrap"><canvas id="ruler"></canvas></div>
+  </div>
+  <div id="arrBody">
+    <div id="names"></div>
+    <div id="mapWrap"><canvas id="map" tabindex="0" aria-label="编曲表：单击挪播放线、双击放大看音符、Shift+拖框选区间"></canvas></div>
+  </div>
+  <div id="arrFoot">
+    <div id="footLeft"><button id="jumpPlay" title="把视窗拉回当前播放线位置">回到播放线</button></div>
+    <div id="hscroll" title="左右拖动滑块移动视窗（不会改变播放位置）">
+      <div id="hthumb"></div>
+    </div>
+  </div>
+</section>
+
+<section id="drawer" class="card" hidden>
+  <div id="drawerHead">
+    <b id="drawerTitle">局部放大</b>
+    <span id="drawerInfo" class="quiet"></span>
+    <div class="drawerActs">
+      <button id="drawerLoop">循环此段</button>
+      <button id="drawerNote">对此格留言</button>
+      <button id="drawerClose" title="关闭（Esc）">关闭</button>
+    </div>
+  </div>
+  <canvas id="detail"></canvas>
+</section>
+
+<section id="notes" class="card">
+  <div class="noteRow">
+    <span id="atWrap" class="atpill" title="当前留言位置">在 <b id="at">第 1 小节第 1 拍</b><button id="clearRange" hidden title="改为单点位置">×</button></span>
+    <select id="who" title="说的是哪一层"><option value="">整首</option></select>
+    <input id="words" maxlength="300" placeholder="给 AI 留修改意见…（聚焦展开快捷词）">
+    <button id="send" class="main">留言</button>
+  </div>
+  <div id="quick">
+    <button type="button">太吵</button>
+    <button type="button">太轻</button>
+    <button type="button">太密</button>
+    <button type="button">太单调</button>
+    <button type="button">换个音色</button>
+    <button type="button">这里抽空半拍</button>
+  </div>
+  <div id="list"></div>
+</section>
+
+<footer id="say" class="quiet"></footer>
+<div id="wait"><b>正在打开</b><span class="quiet">第一次要出一遍声，半分钟左右</span></div>
+<script type="module" src="编曲.js"></script>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>听音</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="共用.css">
+<link rel="stylesheet" href="听音.css">
+<header class="card">
+  <button class="home" title="听过的歌" hidden><svg viewBox="0 0 24 24"><path d="M14.500 5 7.500 12l7 7 1.600-1.600L10.700 12l5.400-5.400z"/></svg>列表</button>
+  <button id="play" class="round main" aria-label="播放" title="播放／停（空格）"></button>
+  <div id="song"><b id="name"></b><span id="facts" class="quiet"></span></div>
+  <div id="scrubber" title="按住左右拖动，直接定位到全曲任意位置">
+    <div id="scrubTrack"><div id="scrubFill"></div><div id="scrubKnob"></div></div>
+    <span id="clock" class="quiet"></span>
+  </div>
+  <div id="now"><div id="where"><b id="bar">1</b><span>小节</span></div><div id="dots"></div></div>
+  <div id="side"><button id="mark" title="高潮开始时按一下，结束时再按一下（G 键）">标高潮</button><label class="check" title="跟着它认出的拍子敲节拍器"><input type="checkbox" id="tick" checked>节拍器</label></div>
+</header>
+<section id="whole" class="card"><div class="cap"><b>全曲</b><span id="parts">分析中…</span><button id="split" title="拆成鼓、贝斯、其他、人声，每层都能单独听">拆开分轨</button></div><div id="mapbox"><div id="rows" hidden></div><canvas id="map"></canvas></div></section>
+<section id="lanes" class="card">
+  <div id="caps">
+    <div data-lane="0" title="越黑越响。上面是高音，下面是低音，鼓是一条条竖线。AI 听不见，但看得见这张图。"><b>频谱</b><p id="hitkey" class="key" hidden><i class="k-hd" title="鼓"></i><i class="k-hb" title="贝斯"></i><i class="k-hp" title="钢琴"></i><i class="k-hs" title="合成器"></i><i class="k-hv" title="人声"></i><i class="k-ho" title="其他"></i></p></div>
+    <div data-lane="1" title="灰峰＝像不像一拍，红峰＝像不像第 1 拍"><b>拍点</b><p id="cap2" hidden></p></div>
+    <div data-lane="2" title="连成小节与拍子网格"><b>小节</b><p id="cap3" hidden></p></div>
+  </div>
+  <canvas id="zoom" tabindex="0" aria-label="歌的细节，左右拖动可以前后移"></canvas>
+</section>
+<footer id="say" class="quiet"></footer>
+<div id="wait"><b>正在听这首歌</b><span class="quiet">大约 10 秒</span></div>
+<script type="module" src="听音.js"></script>
+</html>
