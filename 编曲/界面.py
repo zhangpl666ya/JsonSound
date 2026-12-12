@@ -134,10 +134,7 @@ def view(score):
     notes = [{**n, '秒': sc.at(n['在']), **({'止秒': sc.at(n['到'])} if n.get('到') else {})} for n in d.get('留言', []) if '在' in n]
     raw_title = next((str(d[k]).strip() for k in ('名', '曲名', '标题') if isinstance(d.get(k), str) and str(d[k]).strip()), '')
     if not raw_title:
-        import re as _re
-        folder_name = score.parent.name
-        cleaned = _re.sub(r'^[一二三四五六七八九十\d]+[_\-\s]+', '', folder_name).replace('_', ' ').strip()
-        raw_title = cleaned or folder_name
+        raw_title = '未命名编曲'
     return {'名': raw_title, '目录名': score.parent.name, '速度': sc.bpm, '每小节拍': sc.beats, '每拍格': sc.per_bar // sc.beats, '小节秒': sc.bar, '开头空': sc.t0, '层': layers, '段': secs, '和弦条': chords,
             '循环': {'小节': int(loop.get('小节', 0)), '用': {k: v for k, v in loop.get('用', {}).items() if v is not None}},
             '对点': marks, '留言': notes, '画面': d.get('画面'),
@@ -180,6 +177,14 @@ def main():
             elif res.get('声部'):
                 res['声部'] = [p for p in res['声部'] if p['名'] in live_ting]
             res['缺分轨'] = not bool(live_ting)
+            steps = res.get('步') or {}
+            master_rel = next((steps.get(k) for k in ('5', '4', '3', '2') if isinstance(steps.get(k), str)), None)
+            if master_rel and (work.out / master_rel).is_file():
+                try:
+                    import soundfile as _sf
+                    res['成品秒'] = round(float(_sf.info(str(work.out / master_rel)).duration), 2)
+                except Exception:
+                    pass
         return {'谱': v, '结果': res, **status(body, q), **({'错': bad_} if bad_ else {})}
 
     def status(body, q):

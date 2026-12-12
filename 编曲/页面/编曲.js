@@ -352,6 +352,21 @@ $('resetMix').onclick = () => {
 };
 
 // ── 数据刷新 ──
+function updateFactsDisplay() {
+  if (!V) return;
+  const bars = V.段.reduce((a, x) => a + x.小节, 0);
+  const actualSec =
+    (Number.isFinite(au.duration) && au.duration > 0.2 ? au.duration : null) ??
+    R?.成品秒 ??
+    R?.时长 ??
+    total();
+  const durLabel = actualSec >= 60
+    ? `${Math.floor(actualSec / 60)}:${String(Math.round(actualSec % 60)).padStart(2, '0')}`
+    : `${actualSec.toFixed(1)} 秒`;
+  $('facts').textContent = `${Math.round(V.速度)} BPM · ${V.每小节拍}/4 · ` + (bars ? `${V.段.length} 段 ${bars} 小节 · ${durLabel}` : `循环 ${V.循环.小节} 小节 · ${durLabel}`);
+}
+au.addEventListener('loadedmetadata', () => updateFactsDisplay());
+
 async function refresh() {
   const s = await (await fetch(api('state'))).json();
   if (s.结果) R = s.结果;
@@ -368,11 +383,7 @@ async function refresh() {
   $('name').textContent = V.名;
   $('name').title = V.目录名 && V.目录名 !== V.名 ? `${V.名}（目录：${V.目录名}）` : V.名;
   const bars = V.段.reduce((a, x) => a + x.小节, 0);
-  const actualSec = R?.时长 ?? total();
-  const durLabel = actualSec >= 60
-    ? `${Math.floor(actualSec / 60)}:${String(Math.round(actualSec % 60)).padStart(2, '0')}`
-    : `${actualSec.toFixed(1)} 秒`;
-  $('facts').textContent = `${Math.round(V.速度)} BPM · ${V.每小节拍}/4 · ` + (bars ? `${V.段.length} 段 ${bars} 小节 · ${durLabel}` : `循环 ${V.循环.小节} 小节 · ${durLabel}`);
+  updateFactsDisplay();
   if (V.画面 && !video.src) { video.src = `/画/${encodeURIComponent(V.画面)}`; $('film').hidden = false; }
   for (const L of rows()) {
     const wasDirty = savedDb[L.名] != null && Math.abs((liveDb[L.名] ?? savedDb[L.名]) - savedDb[L.名]) > 0.05;
@@ -511,10 +522,14 @@ function buildNames() {
     const who = el('div', 'who');
     const top = el('div', 'topLine');
     const nm = el('span', 'nm', L.名); nm.title = L.说;
-    const sub = el('span', 'sub', [L.乐器, L.主旋律 && '主旋律', L.贝斯 && '贝斯'].filter(Boolean).join(' · '));
+    const ps = partsOf(L.名);
+    // 鼓轨下方已有可点鼓件芯片时，顶部保持层名醒目，避免超长乐器串把“鼓”字挤掉
+    const subText = ps.length > 1
+      ? (L.fx ? `${ps.length} 处音效` : `${ps.length} 件打击乐`)
+      : [L.乐器, L.主旋律 && '主旋律', L.贝斯 && '贝斯'].filter(Boolean).join(' · ');
+    const sub = el('span', 'sub', subText); sub.title = L.说;
     top.append(nm, sub);
     who.append(top);
-    const ps = partsOf(L.名);
     if (ps.length > 1) {
       const chips = el('div', 'chips');
       for (const p of ps) {

@@ -15,7 +15,7 @@
     <button data-step="2" title="2 旋律：主旋律＋和弦铺满整首">2</button>
     <button data-step="3" title="3 段落：排好段落，不含点缀与停">3</button>
     <button data-step="4" title="4 点缀：加上点缀和停">4</button>
-    <button data-step="5" class="main" title="5 成品：实时分轨混音／母带成品">成品</button>
+    <button data-step="5" class="main playing" title="5 成品：实时分轨混音／母带成品">成品</button>
   </div>
   <div id="side">
     <span id="state" class="quiet"></span>
@@ -35,9 +35,9 @@
       <span id="loopbadge" class="badge loop" hidden></span>
       <button id="clearLoop" hidden title="取消局部循环">取消循环</button>
       <div class="zoomctl">
-        <button id="zOut" aria-label="缩小时间轴" title="缩小时间轴">−</button>
+        <button id="zOut" class="icon-btn" aria-label="缩小时间轴" title="缩小时间轴"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></button>
         <button id="zFit" aria-label="缩放适配全曲" title="一屏看全曲">全览</button>
-        <button id="zIn" aria-label="放大时间轴" title="放大时间轴">+</button>
+        <button id="zIn" class="icon-btn" aria-label="放大时间轴" title="放大时间轴"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></button>
         <button id="follow" type="button" role="switch" aria-checked="true" aria-label="播放时视窗自动跟随" class="toggle-pill follow-pill" title="播放时画面自动跟随红线滚动"><span class="track"></span><span>跟随</span></button>
       </div>
     </div>
