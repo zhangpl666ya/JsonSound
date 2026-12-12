@@ -20,7 +20,7 @@ class Window : Form {
     static readonly string Me = Path.GetFileNameWithoutExtension(Application.ExecutablePath), Here = AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "听音改片");
     static readonly string Covers = Path.Combine(Data, "封面"), PlaceFile = Path.Combine(Data, Me + ".窗口.txt");
-    static readonly Color Desk = Color.FromArgb(0xee, 0xf2, 0xf5);
+    static readonly Color Desk = Color.FromArgb(0xf4, 0xf6, 0xf8);
 
     const int WM_NCCALCSIZE = 0x0083;
     const int WM_NCHITTEST = 0x0084;

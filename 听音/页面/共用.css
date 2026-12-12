@@ -1,46 +1,209 @@
-/* 白纸黑墨。红＝小节的第 1 拍、播放到的地方、人圈的地方；蓝＝音乐变了、选中的；黄＝不放心。别处不用颜色。 */
+/* 现代通透白纸黑墨工作台（与 JsonCut 统一审美 Token） */
 :root {
   color-scheme: light;
-  --desk: #dfe3e4; --paper: #fff; --line: #e3e6e7; --ink: #1b2226; --ink2: #4c565c; --ink3: #6f7a80;
-  --red: #c8321f; --blue: #2451a6; --amber: #b87400; --amber-soft: #f5b83b55;
-  --lift: 0 1px 2px #1b222614, 0 6px 20px #1b22261f; --num: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+  --desk: #f4f6f8;
+  --paper: #ffffff;
+  --surface: #f8fafc;
+  --line: #e5e8ec;
+  --line-strong: #d3d9e0;
+  --ink: #111827;
+  --ink2: #374151;
+  --ink3: #5b6570;
+  --red: #dc2626;
+  --blue: #2563eb;
+  --amber: #b45309;
+  --amber-soft: rgba(245, 158, 11, 0.22);
+  --lift: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.08);
+  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+  --num: 'JetBrains Mono', 'Segoe UI Variable Text', 'Segoe UI', ui-monospace, monospace;
 }
+
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100vh; overflow: hidden; background: var(--desk); color: var(--ink); font: 14px/1.6 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif; font-variant-numeric: tabular-nums; }
-button, input, textarea { font: inherit; color: inherit; }
-button { border: 0; background: none; cursor: pointer; border-radius: 8px; height: 32px; padding: 0 12px; white-space: nowrap; }
-button:hover { background: #eef1f1; }
-button:disabled { color: var(--ink3); opacity: .55; cursor: default; background: none; }
-button.main { background: var(--ink); color: #fff; }
-button.main:hover { background: #333d43; }
+
+html, body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--desk);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font-family: var(--font-sans);
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  border-radius: 8px;
+  height: 32px;
+  padding: 0 12px;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+button:hover { background: #eef1f4; }
+button:disabled { color: var(--ink3); opacity: 0.5; cursor: default; background: none; }
+button.main { background: var(--ink); color: #fff; font-weight: 500; }
+button.main:hover { background: #1f2937; }
+button.secondary {
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  font-weight: 500;
+}
+button.secondary:hover { background: #f8fafc; border-color: #b8c2cc; }
 button.on { background: var(--ink); color: #fff; }
-button.round { width: 44px; height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; flex: none; }
-button svg { width: 18px; height: 18px; fill: currentColor; display: block; }
-:is(button, input, textarea, [tabindex]):focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
-.card { background: var(--paper); border-radius: 12px; box-shadow: 0 1px 2px #1b222614; }
+button.round { width: 42px; height: 42px; padding: 0; border-radius: 50%; display: grid; place-items: center; flex: none; }
+button svg { width: 17px; height: 17px; fill: currentColor; display: block; }
+
+:is(button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.card {
+  background: var(--paper);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
 .quiet { color: var(--ink3); }
-.check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
-.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
-#wait { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; justify-items: center; gap: 6px; background: var(--desk); text-align: center; white-space: pre-line; padding: 40px; }
-#wait b { font-size: 20px; font-weight: 600; }
-#wait.bad b { color: var(--red); }
-button.home { display: inline-flex; align-items: center; gap: 2px; padding: 0 12px 0 6px; margin-right: -4px; }
+
+/* 现代自定义开关胶囊（替代原生丑陋 checkbox） */
+.toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  color: var(--ink2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.toggle-pill:hover { background: #f8fafc; color: var(--ink); }
+.toggle-pill .track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background-color 140ms ease;
+  flex: none;
+}
+.toggle-pill .track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  transition: transform 140ms ease;
+}
+.toggle-pill[aria-checked="true"] {
+  border-color: rgba(17, 24, 39, 0.22);
+  background: #f8fafc;
+  color: var(--ink);
+}
+.toggle-pill[aria-checked="true"] .track { background: var(--ink); }
+.toggle-pill[aria-checked="true"] .track::after { transform: translateX(12px); }
+
+/* 加载态与统一错误态卡片（确保绝不成为死胡同） */
+#wait {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  background: var(--desk);
+  text-align: center;
+  white-space: pre-line;
+  padding: 36px;
+}
+#wait b { font-size: 18px; font-weight: 600; color: var(--ink); }
+#wait.bad {
+  background: rgba(244, 246, 248, 0.96);
+  backdrop-filter: blur(6px);
+}
+#wait .wait-card {
+  width: min(460px, 90vw);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 28px 26px 24px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+#wait .wait-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: #fef2f2;
+  color: var(--red);
+  display: grid;
+  place-items: center;
+}
+#wait .wait-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#wait.bad .wait-title { font-size: 17px; font-weight: 600; color: var(--ink); margin: 0; }
+#wait .wait-detail {
+  width: 100%;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink2);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+#wait .wait-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+#wait .wait-actions button { height: 34px; padding: 0 16px; font-size: 13px; }
+
+button.home {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 12px 0 8px;
+  margin-right: -2px;
+  color: var(--ink2);
+  font-weight: 500;
+}
+button.home:hover { color: var(--ink); }
 
 /* macOS / Linear-style ultra-minimalist floating scrollbars (shared with JsonCut) */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
-}
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb {
   background-color: transparent;
   border-radius: 999px;
@@ -48,9 +211,5 @@ button.home { display: inline-flex; align-items: center; gap: 2px; padding: 0 12
   background-clip: content-box;
   transition: background-color 0.2s ease;
 }
-*:hover::-webkit-scrollbar-thumb {
-  background-color: rgba(22, 32, 44, 0.16);
-}
-::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(22, 32, 44, 0.34) !important;
-}
+*:hover::-webkit-scrollbar-thumb { background-color: rgba(17, 24, 39, 0.16); }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(17, 24, 39, 0.34) !important; }

@@ -1,6 +1,6 @@
-import { card, onLeave } from '/共用/程序.js';
+import { card, onLeave, showError } from '/共用/程序.js';
 const $ = id => document.getElementById(id), key = new URLSearchParams(location.search).get('k'), api = p => `/${p}${p.includes('?') ? '' : '?'}k=${key}`;
-const INK = '#1b2226', INK2 = '#4a555b', INK3 = '#6f7a80', RED = '#c8321f', BLUE = '#2451a6', AMBER = '#c87d14', TEAL = '#148f8b', LINE = '#e3e6e7';
+const INK = '#111827', INK2 = '#374151', INK3 = '#5b6570', RED = '#dc2626', BLUE = '#2563eb', AMBER = '#b45309', TEAL = '#0d9488', LINE = '#e5e8ec';
 const ICON = {
   play: '<svg viewBox="0 0 24 24"><path d="M7 4.500v15l13-7.500z"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><path d="M6 5h4.500v14H6zM13.500 5H18v14h-4.500z"/></svg>'
@@ -29,10 +29,13 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 
 const midiName = m => `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`;
 
 // ── 状态 ──
-const ROW_H = 58;
+const ROW_H = 68;
+let followOn = true;
+const setFollow = on => { followOn = !!on; $('follow')?.setAttribute('aria-checked', String(followOn)); };
+$('follow').onclick = () => setFollow(!followOn);
 let V = null, R = null, ver = { 谱: -1, 出: -1 }, carded = false;
 let src = { kind: 'full' };         // full（成品/实时分轨）| step(2..4) | loop(第1步某项)
-let pps = 0, viewStart = 0;         // 横向缩放（像素/秒）与视口左边界（秒）
+let pps = 0, viewStart = 0, userZoomed = false; // 横向缩放（像素/秒）与视口左边界（秒）
 let loopRange = null;               // { a, z, label } 段落或 A-B 局部循环
 let selRange = null;                // { a, z, layer } Shift 框选区间
 let noteRange = null;               // { 在, 到, 层 } 留言区间
@@ -314,7 +317,7 @@ function tick() {
     stopAudio(false); pausedAt = 0; drawAll(); return;
   }
   if (V.画面 && onSong() && Math.abs(video.currentTime - t) > 0.08) video.currentTime = t;
-  if (onSong() && $('follow').checked) followPlayhead(t);
+  if (onSong() && followOn) followPlayhead(t);
   updateMeters();
   drawAll();
   requestAnimationFrame(tick);
@@ -356,15 +359,20 @@ async function refresh() {
   const outChanged = s.出版 !== ver.出;
   ver = { 谱: s.谱版, 出: s.出版 };
   if (!s.谱) {
-    $('wait').className = 'bad'; $('wait').innerHTML = '<b>谱打不开</b><span></span>'; $('wait').lastChild.textContent = s.错 || '没说原因'; $('wait').hidden = false;
+    showError('编曲谱打不开', s.错 || '谱文件格式有误，请检查编曲.json。', '编曲');
     return;
   }
   V = s.谱; R = s.结果;
   $('wait').hidden = true;
   document.title = `编曲 · ${V.名}`;
-  $('name').textContent = $('name').title = V.名;
+  $('name').textContent = V.名;
+  $('name').title = V.目录名 && V.目录名 !== V.名 ? `${V.名}（目录：${V.目录名}）` : V.名;
   const bars = V.段.reduce((a, x) => a + x.小节, 0);
-  $('facts').textContent = `${Math.round(V.速度)} BPM · ${V.每小节拍}/4 · ` + (bars ? `${V.段.length} 段 ${bars} 小节（${Math.round(total())} 秒）` : `循环 ${V.循环.小节} 小节`);
+  const actualSec = R?.时长 ?? total();
+  const durLabel = actualSec >= 60
+    ? `${Math.floor(actualSec / 60)}:${String(Math.round(actualSec % 60)).padStart(2, '0')}`
+    : `${actualSec.toFixed(1)} 秒`;
+  $('facts').textContent = `${Math.round(V.速度)} BPM · ${V.每小节拍}/4 · ` + (bars ? `${V.段.length} 段 ${bars} 小节 · ${durLabel}` : `循环 ${V.循环.小节} 小节 · ${durLabel}`);
   if (V.画面 && !video.src) { video.src = `/画/${encodeURIComponent(V.画面)}`; $('film').hidden = false; }
   for (const L of rows()) {
     const wasDirty = savedDb[L.名] != null && Math.abs((liveDb[L.名] ?? savedDb[L.名]) - savedDb[L.名]) > 0.05;
@@ -521,12 +529,12 @@ function buildNames() {
       who.append(chips);
     }
     const ms = el('div', 'ms');
-    const mb = el('button', 'mute', 'M'); mb.title = '静音此层（0ms 实时）';
+    const mb = el('button', 'mute', 'M'); mb.title = '静音此层（0ms 实时）'; mb.setAttribute('aria-label', `静音 ${L.名}`);
     mb.onclick = () => {
       if (muted.has(L.名)) muted.delete(L.名); else muted.add(L.名);
       ensureLiveMode();
     };
-    const sb = el('button', 'solo', 'S'); sb.title = '独奏此层（可多选，0ms 实时）';
+    const sb = el('button', 'solo', 'S'); sb.title = '独奏此层（可多选，0ms 实时）'; sb.setAttribute('aria-label', `独奏 ${L.名}`);
     sb.onclick = () => {
       if (soloed.has(L.名)) soloed.delete(L.名); else soloed.add(L.名);
       partPick.clear();
@@ -602,6 +610,7 @@ function followPlayhead(t) {
   }
 }
 function zoomBy(factor, anchorPx = W * 0.4) {
+  userZoomed = true;
   const tAt = viewStart + anchorPx / pps;
   pps *= factor;
   clampView();
@@ -614,14 +623,15 @@ function layout() {
   if (!V) return;
   const mw = $('mapWrap'), or = ovCv.getBoundingClientRect();
   W = Math.max(200, mw.clientWidth);
-  H = Math.max(rows().length * ROW_H, mw.clientHeight);
+  H = Math.max(ROW_H, rows().length * ROW_H);
   OV_W = Math.max(200, or.width); OV_H = or.height || 46;
   mpCv.style.width = `${W}px`; mpCv.style.height = `${H}px`;
   ruCv.style.width = `${W}px`;
   fitCanvas(mpCv, W, H);
   fitCanvas(ruCv, W, 78);
   fitCanvas(ovCv, OV_W, OV_H);
-  if (!pps) pps = Math.max(minPps(), Math.min(95, W / (Math.min(16, Math.max(4, barsAll())) * V.小节秒)));
+  // 默认一屏完整展示整首歌（含全部段落与副歌），不再裁切后半段
+  if (!pps || !userZoomed) pps = minPps();
   clampView();
   if (!$('drawer').hidden) {
     const dr = dtCv.getBoundingClientRect();
@@ -982,7 +992,7 @@ function updateHScroll() {
 function panView(newStart) {
   viewStart = newStart;
   clampView();
-  if (playing && $('follow').checked) $('follow').checked = false;
+  if (playing && followOn) setFollow(false);
   drawAll();
 }
 
@@ -1024,7 +1034,7 @@ $('hscroll').onpointerdown = e => {
   track.onpointerup = track.onpointercancel = () => { track.onpointermove = track.onpointerup = track.onpointercancel = null; };
 };
 $('jumpPlay').onclick = () => {
-  $('follow').checked = true;
+  setFollow(true);
   const t = curTime();
   viewStart = t - (W / pps) * 0.3;
   clampView(); drawAll();
@@ -1216,7 +1226,7 @@ $('drawerNote').onclick = () => {
 // ── 缩放按钮与快捷键 ──
 $('zIn').onclick = () => zoomBy(1.45);
 $('zOut').onclick = () => zoomBy(1 / 1.45);
-$('zFit').onclick = () => { pps = minPps(); viewStart = 0; drawAll(); };
+$('zFit').onclick = () => { userZoomed = false; pps = minPps(); viewStart = 0; drawAll(); };
 $('play').innerHTML = ICON.play;
 $('play').onclick = () => playing ? stopAudio(true) : startAudio(pausedAt);
 addEventListener('keydown', e => {
@@ -1272,4 +1282,4 @@ $('send').onclick = async () => {
 $('words').onkeydown = e => { if (e.key === 'Enter') $('send').click(); };
 $('undo').onclick = async () => { try { const r = await send('undo', 'POST'); say(r.好 ? '退回上一次了，正在重新出声' : r.说); } catch (e) { say(e.message); } };
 
-try { await refresh(); } catch (e) { $('wait').className = 'bad'; $('wait').innerHTML = '<b>打不开</b><span></span>'; $('wait').lastChild.textContent = e.message; $('wait').hidden = false; throw e; }
+try { await refresh(); } catch (e) { showError('编曲页面打不开', e?.message || '请确认编曲工程文件完整。', '编曲'); throw e; }

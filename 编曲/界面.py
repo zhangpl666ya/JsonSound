@@ -132,7 +132,13 @@ def view(score):
             pts = []
     marks = [{'秒': float(p['秒']) if '秒' in p else sc.at(p['在']), '轻重': p.get('轻重', ''), '动作': p.get('动作', '')} for p in pts or []]
     notes = [{**n, '秒': sc.at(n['在']), **({'止秒': sc.at(n['到'])} if n.get('到') else {})} for n in d.get('留言', []) if '在' in n]
-    return {'名': score.parent.name, '速度': sc.bpm, '每小节拍': sc.beats, '每拍格': sc.per_bar // sc.beats, '小节秒': sc.bar, '开头空': sc.t0, '层': layers, '段': secs, '和弦条': chords,
+    raw_title = next((str(d[k]).strip() for k in ('名', '曲名', '标题') if isinstance(d.get(k), str) and str(d[k]).strip()), '')
+    if not raw_title:
+        import re as _re
+        folder_name = score.parent.name
+        cleaned = _re.sub(r'^[一二三四五六七八九十\d]+[_\-\s]+', '', folder_name).replace('_', ' ').strip()
+        raw_title = cleaned or folder_name
+    return {'名': raw_title, '目录名': score.parent.name, '速度': sc.bpm, '每小节拍': sc.beats, '每拍格': sc.per_bar // sc.beats, '小节秒': sc.bar, '开头空': sc.t0, '层': layers, '段': secs, '和弦条': chords,
             '循环': {'小节': int(loop.get('小节', 0)), '用': {k: v for k, v in loop.get('用', {}).items() if v is not None}},
             '对点': marks, '留言': notes, '画面': d.get('画面'),
             '点缀': {'下': len(d.get('点缀', [])), '乐器': list(dict.fromkeys(a.get('乐器') for a in d.get('点缀', []))),

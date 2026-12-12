@@ -1,12 +1,12 @@
-import { card, onLeave } from './程序.js';
+import { card, onLeave, showError } from './程序.js';
 const $ = id => document.getElementById(id), key = new URLSearchParams(location.search).get('k'), api = p => `/${p}${p.includes('?') ? '' : '?'}k=${key}`;
-const INK = '#1b2226', RED = '#c8321f', BLUE = '#2451a6', TOP = '#8b2fb8', ICON = { play: '<svg viewBox="0 0 24 24"><path d="M7 4.500v15l13-7.500z"/></svg>', stop: '<svg viewBox="0 0 24 24"><path d="M6 5h4.500v14H6zM13.500 5H18v14h-4.500z"/></svg>' };
+const INK = '#111827', RED = '#dc2626', BLUE = '#2563eb', TOP = '#7c3aed', ICON = { play: '<svg viewBox="0 0 24 24"><path d="M7 4.500v15l13-7.500z"/></svg>', stop: '<svg viewBox="0 0 24 24"><path d="M6 5h4.500v14H6zM13.500 5H18v14h-4.500z"/></svg>' };
 const aliveEs = new EventSource(api('alive'));
 onLeave(() => { try { aliveEs.close(); } catch { } });
 const get = async p => { const r = await fetch(api(p)); if (!r.ok) throw new Error(await r.text()); return r; };
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
-try { await main(); } catch (e) { $('wait').className = 'bad'; $('wait').innerHTML = '<b>这首歌看不了</b><span></span>'; $('wait').lastChild.textContent = e.message; $('wait').hidden = false; throw e; }
+try { await main(); } catch (e) { showError('这首歌暂时无法解析', e?.message || '音频可能没有稳定节拍或格式不受支持。', '听音'); throw e; }
 
 async function main() {
   const [S, rawBuf] = await Promise.all([get('state').then(r => r.json()), get('data').then(r => r.arrayBuffer())]);
@@ -17,14 +17,15 @@ async function main() {
   const streamEl = new Audio(api('song')); streamEl.preload = 'auto';
   const songPromise = get('song').then(r => r.arrayBuffer()).then(ab => ctx.decodeAudioData(ab)).then(b => { song = b; end = b.duration; return b; }).catch(() => null);
   const [bands, cols] = S.图, bars = S.小节, meter = S.每小节拍, beats = bars.flatMap(b => b.拍.map((t, i) => ({ t, first: i === 0 })));
+  if (!bars?.length) throw new Error('没有检测到稳定的小节与节拍，可能是纯人声、环境音效或无节奏片段。');
   const score = [0, 1].map(i => raw.subarray(bands * cols + i * S.分长, bands * cols + (i + 1) * S.分长));
   const doubt = bars.filter(b => b.疑).length, filled = bars.filter(b => b.疑 === '重拍是补的').length, even = bars.filter(b => b.拍均分).length;
   document.title = `听音 · ${S.名}`;
   $('name').textContent = $('name').title = S.名;
-  $('facts').textContent = `每分钟 ${Math.round(S.速度)} 拍，每小节 ${meter} 拍，一共 ${bars.length} 小节`;
+  $('facts').textContent = `${Math.round(S.速度)} BPM · ${meter}/4 拍 · ${bars.length} 小节`;
   if (S.提醒) { $('facts').textContent = S.提醒; $('facts').className = 'warn'; }
-  $('cap2').textContent = `一个学过很多歌的小模型看同样的图，每 0.02 秒打两个分。这首歌它打了 ${S.分长.toLocaleString()} 次，尖峰就是拍子：${S.听到拍} 个。`;
-  $('cap3').textContent = `隔得一样长的第 1 拍连起来，就是小节。${[filled && `漏听的 ${filled} 处已补上`, even && `有 ${even} 小节的拍是平均分的`].filter(Boolean).join('，') || '没有要补的'}。${doubt ? `${doubt} 小节不放心，标黄。` : ''}`;
+  $('cap2').textContent = `灰峰普通拍 · 红峰重拍（${S.听到拍} 拍）`;
+  $('cap3').textContent = doubt ? `${bars.length} 小节（${doubt} 处标记待确认）` : `${bars.length} 小节 · ${meter}/4 网格`;
   $('dots').innerHTML = '<i></i>'.repeat(meter);
   $('play').innerHTML = ICON.play;
   $('wait').hidden = true;
@@ -32,8 +33,9 @@ async function main() {
   // ── 声音：歌和敲的那一下用同一个钟排，听到的先后就是真的先后 ──
   let layers = [], on = new Set(), wish = new Set(); const sound = {};   // on：正在听哪几层，空的就是整首；sound：第几层 → 解好的声音，点到才解
   let hits = S.重点 ?? [], hoverHit = null, mapHit = null;
+  let tickOn = true;
   const MIN_HIT = 4.5;
-  const hitColor = n => /鼓/.test(n) ? '#d94e34' : /贝斯/.test(n) ? '#1d6fa5' : /人声/.test(n) ? '#8b2fb8' : /钢琴|马林巴|钟琴|木琴|竖琴|颤音琴/.test(n) ? '#c87d14' : /合成|电子/.test(n) ? '#148f8b' : '#5c6b73';
+  const hitColor = n => /鼓/.test(n) ? '#dc2626' : /贝斯/.test(n) ? '#2563eb' : /人声/.test(n) ? '#7c3aed' : /钢琴|马林巴|钟琴|木琴|竖琴|颤音琴/.test(n) ? '#d97706' : /合成|电子/.test(n) ? '#0d9488' : '#64748b';
   const elemMin = n => n === '人声' ? 5.2 : 3.8;
   const elemVal = (h, n) => n === '鼓' ? Math.max(h.各层?.鼓 ?? 0, h.各层?.底鼓 ?? 0) : (h.各层?.[n] ?? (h.谁 === n ? h.抢 : 0));
   const hitParts = h => {
@@ -57,7 +59,7 @@ async function main() {
   }
   function feed() {
     const curT = now(), to = curT + .25;
-    if ($('tick').checked && bus) for (const b of beats) if (b.t >= upto && b.t < to) knock(Math.max(ctx.currentTime, ctx.currentTime + (b.t - curT)), b.first);
+    if (tickOn && bus) for (const b of beats) if (b.t >= upto && b.t < to) knock(Math.max(ctx.currentTime, ctx.currentTime + (b.t - curT)), b.first);
     upto = Math.max(upto, to);
   }
   // 放整首，或者只放挑出来的几层；换的时候新旧交叠 30 毫秒，不断
@@ -102,7 +104,11 @@ async function main() {
     try { streamEl.pause(); streamEl.removeAttribute('src'); streamEl.load(); } catch { }
     try { ctx.close(); } catch { }
   });
-  $('tick').onchange = () => { if (src || streaming) seek(now()); };
+  $('tick').onclick = () => {
+    tickOn = !tickOn;
+    $('tick').setAttribute('aria-checked', String(tickOn));
+    if (src || streaming) seek(now());
+  };
   $('play').onclick = () => { (src || streaming) ? (stop(), draw()) : play(); };
 
   // ── 高潮：开始按一下，结束再按一下，都对到最近的第 1 拍 ──
@@ -193,20 +199,27 @@ async function main() {
     if (minSum) document.body.style.setProperty('--whole', `${minSum + 24 + 18 + 48}px`);
     M = fit(map); Z = fit(zoom);
     pps = pps || Z.w / (4.6 * (bars[1].止 - bars[1].起));
-    const ys = rows(Z.h).map(([y]) => y);
+    const ys = rows(Z.h);
     $('hitkey').hidden = !hits.some(keepHit);
-    ys.forEach((y, i) => {   // 窗口矮、放不下的说明先收起来，标题留着
-      const d = document.querySelector(`#caps [data-lane="${i}"]`), ps = [...d.querySelectorAll('p')]; d.style.top = `${y + 14}px`;
-      for (const p of ps) p.hidden = false;
-      while (ps.length && y + 14 + d.offsetHeight > (ys[i + 1] ?? Z.h)) ps.pop().hidden = true;
+    ys.forEach(([y, laneH], i) => {   // 保证左侧标签严格贴合各自轨道，在 1280×800 及更矮视口下也绝不底部裁切
+      const d = document.querySelector(`#caps [data-lane="${i}"]`);
+      if (!d) return;
+      const topPad = Math.min(10, Math.max(4, Math.floor(laneH * 0.12)));
+      d.style.top = `${y + topPad}px`;
+      d.style.maxHeight = `${Math.max(20, laneH - topPad - 6)}px`;
+      const hints = [...d.querySelectorAll('.lane-hint')];
+      for (const p of hints) p.hidden = false;
+      while (hints.length && d.scrollHeight > Math.max(20, laneH - topPad - 6)) {
+        hints.pop().hidden = true;
+      }
     });
     const { w, h } = M, x = t => t / end * w, H = h - 18, Y = 24;   // 最上面 Y 高是段落，中间是响度，最下面写小节号
     const weights = layers.map(l => (l.属于 ? 1 : 1.35)), wSum = weights.reduce((a, b) => a + b, 0) || 1;
     const tall = layers.map((_, i) => Math.max(minTall[i], (H - Y) * weights[i] / wSum));
     base = new OffscreenCanvas(map.width, map.height);
     const g = base.getContext('2d'); g.scale(devicePixelRatio, devicePixelRatio);
-    for (const b of bars) if (b.疑) { g.fillStyle = '#f5b83b66'; g.fillRect(x(b.起), Y, x(b.止) - x(b.起), H - Y); }
-    for (const [a, z] of tops) if (z !== null) { g.fillStyle = '#8b2fb82e'; g.fillRect(x(a), Y, x(z) - x(a), H - Y); }
+    for (const b of bars) if (b.疑) { g.fillStyle = 'rgba(245, 158, 11, 0.18)'; g.fillRect(x(b.起), Y, x(b.止) - x(b.起), H - Y); }
+    for (const [a, z] of tops) if (z !== null) { g.fillStyle = 'rgba(124, 58, 237, 0.12)'; g.fillRect(x(a), Y, x(z) - x(a), H - Y); }
     let y0 = Y; trackY = [];
     layers.forEach((lx, n) => {
       const hh = tall[n], y = y0 + hh, r = $('rows').children[n]; trackY.push([y0, y, lx.名]); y0 = y; Object.assign(r.style, { top: `${y - hh + 1}px`, height: `${hh - 2}px`, lineHeight: `${hh - 2}px` });
@@ -240,22 +253,22 @@ async function main() {
     const t = now(), { g, w, h } = Z, x0 = w * .38, X = s => x0 + (s - t) * pps, a = t - x0 / pps, z = t + (w - x0) / pps, [A, B, C] = rows(h);
     g.clearRect(0, 0, w, h);
     const seen = bars.filter(b => b.止 > a && b.起 < z);
-    for (const b of seen) if (b.疑) { g.fillStyle = '#f5b83b38'; g.fillRect(X(b.起), 0, (b.止 - b.起) * pps, h); }
+    for (const b of seen) if (b.疑) { g.fillStyle = 'rgba(245, 158, 11, 0.14)'; g.fillRect(X(b.起), 0, (b.止 - b.起) * pps, h); }
     g.imageSmoothingEnabled = true;
     for (const p of paper) if (p.t + p.len > a && p.t < z) g.drawImage(p.c, X(p.t), A[0] + 8, p.len * pps, A[1] - 16);
     // 拍子线从图一直拉到小节
-    for (const b of seen) b.拍.forEach((s, i) => { g.fillStyle = i ? '#1b222630' : '#c8321fc0'; g.fillRect(X(s) - (i ? .5 : 1), 0, i ? 1 : 2, C[0] + 10); });
-    for (const [i, color] of [[0, '#8a959b'], [1, RED]]) {
+    for (const b of seen) b.拍.forEach((s, i) => { g.fillStyle = i ? 'rgba(15, 23, 42, 0.14)' : 'rgba(220, 38, 38, 0.62)'; g.fillRect(X(s) - (i ? .5 : 1), 0, i ? 1 : 2, C[0] + 10); });
+    for (const [i, color] of [[0, '#94a3b8'], [1, RED]]) {
       const y = B[0] + B[1] - 10, H = B[1] - 26;
-      g.fillStyle = color; g.globalAlpha = i ? .9 : .75; g.beginPath(); g.moveTo(X(Math.floor(a * 50) / 50), y);
+      g.fillStyle = color; g.globalAlpha = i ? .82 : .65; g.beginPath(); g.moveTo(X(Math.floor(a * 50) / 50), y);
       for (let n = Math.max(0, Math.floor(a * 50)); n <= Math.min(S.分长 - 1, Math.ceil(z * 50)); n++) g.lineTo(X(n / 50), y - score[i][n] / 255 * H);
       g.lineTo(X(Math.min(S.分长 - 1, Math.ceil(z * 50)) / 50), y); g.fill(); g.globalAlpha = 1;
     }
-    g.fillStyle = '#e3e6e7'; g.fillRect(0, B[0], w, 1); g.fillRect(0, C[0], w, 1);
+    g.fillStyle = '#e5e8ec'; g.fillRect(0, B[0], w, 1); g.fillRect(0, C[0], w, 1);
     const cur = bars.findLast(b => b.起 <= t + .001) ?? null, inside = cur && t < cur.止, beat = inside ? cur.拍.findLastIndex(s => s <= t + .001) : -1;
     for (const b of seen) {
-      const x = X(b.起), W = (b.止 - b.起) * pps, y = C[0] + 14, H = C[1] - 28, on = inside && b === cur;
-      g.fillStyle = on ? INK : b.疑 ? '#fbe3ae' : '#f0f2f3'; g.beginPath(); g.roundRect(x + 2, y, W - 4, H, 8); g.fill();
+      const x = X(b.起), W = (b.止 - b.起) * pps, y = C[0] + 12, H = C[1] - 24, on = inside && b === cur;
+      g.fillStyle = on ? INK : b.疑 ? '#fef3c7' : '#f1f5f9'; g.beginPath(); g.roundRect(x + 2, y, W - 4, H, 8); g.fill();
       g.fillStyle = on ? '#fff' : INK; g.font = `600 ${Math.min(26, H * .4)}px "Segoe UI", sans-serif`; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(b.号, x + 14, y + H * .36);
       const tw = g.measureText(b.号).width; g.font = '13px "Microsoft YaHei UI", sans-serif'; g.fillStyle = on ? '#ffffffb0' : '#6f7a80';
       const top = inTop(b.起) ?? tops.find(([a, z]) => z === b.起), note = [parts.find(p => p.头 === b)?.名, top && top[0] === b.起 && '高潮开始', top && top[1] === b.起 && '高潮结束', b.变 >= 3 && '音乐变了', b.疑 && '不放心', !b.疑 && b.拍均分 && '拍是均分的'].filter(Boolean).join('，');
@@ -349,7 +362,9 @@ async function main() {
     const sf = $('scrubFill'), sk = $('scrubKnob');
     if (sf) sf.style.width = `${pct}%`;
     if (sk) sk.style.left = `${pct}%`;
-    $('mark').textContent = next(here());
+    const markLabel = next(here());
+    $('mark').textContent = markLabel;
+    $('mark').classList.toggle('marking', markLabel === '高潮到这里结束');
     const showH = hoverHit ?? mapHit?.h;
     const hitSay = showH ? `卡点 ${showH.位置}（抢 ${showH.抢}，该多大 ${showH.该多大}）：${hitParts(showH).map(([k, v]) => `${k} ${v}`).join(' ＋ ')}` : '';
     $('say').textContent = told ? told : hitSay ? hitSay : !inside ? '' : cur.疑 ? `第 ${cur.号} 小节不确定：${cur.疑}` : '';
