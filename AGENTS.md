@@ -1,0 +1,137 @@
+# JsonSound — AI Agent 使用与开发总览 (`AGENTS.md`)
+
+> 本文档面向外部 AI Agent（Antigravity / Claude Code / Cursor 等），用于**无需通读整个仓库**即可准确调用 JsonSound 的「听音」与「编曲」流水线，或直接参与功能开发与体验优化。
+> 细节实验记录与编曲技法可辅读 [听音/说明.md](./听音/说明.md) 与 [编曲/说明.md](./编曲/说明.md)（注意：两份旧说明中部分示例路径仍写着 `Desktop/音画/`，请**一律以本文档的 `Desktop/JsonSound/` 路径为准**）；联动视频剪辑请见 `C:\Users\39173\Desktop\jsoncut\AGENTS.md`。
+
+---
+
+## 一、底层架构速览（双引擎 + 统一桌面壳）
+
+JsonSound 合并了 **听音**（把音频转成 AI 可读的结构化乐谱/卡点/分轨）与 **编曲**（按 5 步分层从 JSON 谱面渲染真乐器+合成器配乐）两套独立 Python 引擎，共用一个轻量桌面壳。
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ 1. 桌面壳 程序/JsonSound.exe (C# WinForms + WebView2, 程序/窗口.cs)    │
+│    - 首页 (听音/页面/首页.html) 经虚拟主机 https://home.example/ 加载   │
+│    - 打开音频 → 拉起 听音/界面.py；打开 编曲.json → 拉起 编曲/界面.py  │
+│    - 注入 FramelessChromeScript 实现无边框拖拽、面包屑、窗口状态记忆   │
+└───────────────┬──────────────────────────────────────┬───────────────┘
+                │ 听音模式 (HTTP/SSE + ?k=token)        │ 编曲模式 (HTTP/SSE + ?k=token)
+┌───────────────▼──────────────────┐  ┌────────────────▼──────────────────┐
+│ 2A. 听音引擎 (听音/)              │  │ 2B. 编曲引擎 (编曲/)               │
+│ - 听音.py: 看歌 / 排 / 验片       │  │ - 编曲.py: 5步渲染+干声缓存/快混   │
+│ - 界面.py: HTTP+SseBus(/alive)   │  │ - 音色.py: 48kHz CC0采样+合成引擎  │
+│ - GPU 子进程:                     │  │ - 界面.py: Popen进度推送+POST/cancel│
+│   听段.py (SongFormer + MuQ)     │  │   监听 编曲.json 变动并自动重渲    │
+│   听词.py (faster-whisper)       │  │ - 页面/混音引擎.js: 0ms分轨+独奏补偿│
+│   拆层.py (Demucs + 53乐器细分)   │  └───────────────────────────────────┘
+│   认层.py (AST 乐器名复核)        │
+└──────────────────────────────────┘
+                │ 共用目录连接 环境/ → C:\Users\39173\Desktop\音画\环境
+                ▼ (4 套独立 .venv + ffmpeg.exe + ML 权重 + VCSL/VSCO-2-CE 音色库)
+```
+
+### 本地数据与缓存位置 (`%LOCALAPPDATA%\听音改片\`)
+- `听音.最近.json` / `编曲.最近.json`：首页最近打开记录（最多 60 条，`{"路径","时","说","图","认"}`）
+- `JsonSound.窗口.txt`：窗口位置与最大化状态
+- `标记/<sha24>.json`：人类在窗口按 `G` 标出的高潮区间（**切勿删除**）
+- `听过/`、`听段/`、`听词/`、`拆层/`、`封面/`、`页面缓存/`：可安全清理的派生缓存
+
+---
+
+## 二、AI 使用与交付指南（执行听音 / 编曲任务时）
+
+### 1. 权威命令行（直接复制使用）
+```powershell
+# 【听音】分析歌曲（剪辑卡点通常无需 --拆；需要编曲表/鼓点/乐器名时再加 --拆）
+"C:/Users/39173/Desktop/JsonSound/环境/听音/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/听音/听音.py" 看歌 "<歌.mp3>" [--拆] [--重拆]
+
+# 【听音】把小节.拍剪辑表转为精确帧号时间表
+"C:/Users/39173/Desktop/JsonSound/环境/听音/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/听音/听音.py" 排 "<剪辑.json>"
+
+# 【听音】验收导出成片的音画同步（退出码: 0过 / 1不过 / 3需看图 / 2用法错）
+"C:/Users/39173/Desktop/JsonSound/环境/听音/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/听音/听音.py" 验片 "<成片.mp4>" "<剪辑.时间表.json>"
+
+# 【编曲】按 5 步渲染配乐（可加 --到 1|2|3|4|5 分阶段验证）
+"C:/Users/39173/Desktop/JsonSound/环境/配乐/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/编曲/编曲.py" 做 "<编曲.json>" [--到 5]
+
+# 【编曲】列出全部可用音色（真乐器录音 / 合成 / 鼓与点缀）
+"C:/Users/39173/Desktop/JsonSound/环境/配乐/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/编曲/编曲.py" 音色
+```
+
+### 2. 核心数据协议速查
+- **听音输出 `歌.谱.json`（+ `歌.谱.png`、`歌.层.png`）**：
+  - 关键字段：`速度`、`每小节拍`、`小节[]`（`号/起/止/拍/力/响/段/高潮/层/层变/有`）、`轻重[]`、`重点[]`（`秒/位置/抢/谁/该多大`）、`鼓点[]`、`歌词[]`、`情绪`、`风格`、`编曲表`。
+  - **卡点规则**：优先看 `重点`（`抢 >= 3`），动作幅度看 `该多大`（`>= 5` 大动作/硬切，`3–5` 小动作，`< 3` 微动），不要自己心算秒和帧。
+  - **AI 必看图**：一定要查看生成的 `歌.谱.png`（以及拆层后的 `歌.层.png`），标红小节不可轻信。
+- **编曲输入 `编曲.json` → 输出 `出/`**：
+  - 顶层：`速度`、`每小节拍`(4)、`每拍格`(4)、`开头空`、`摇摆`、`画面`(可选 mp4)、`对点`(动作点列表或路径)、`层[]`、`循环`、`段落[]`、`点缀[]`、`停[]`、`混音`、`响度`(-14)、`母带`（片子配乐用 `"轻"`）、`混响秒`、`留言[]`。
+  - 渲染产物：`出/1_循环/*.wav`、`2_旋律.wav`、`3_排段落.wav`、`4_点缀.wav`、`成品.wav`、`分轨/*.wav`、`听/*.wav`、`出/结果.json`（含对点、每段响度、提醒），以及 `出/.cache/`（`CACHE_VER = 1` 干声缓存 + `manifest.json` 哈希跳过索引，上限保留最新 96 条）。
+  - **审美铁律**：主旋律优先用真乐器录音（钢琴、铜管短奏、弦乐短弓、颤音琴等），**少用/禁用** `墨`、`玻璃`、`锯齿主音`；律动/宣传片不必强塞一条从头唱到尾的单主旋律，多用多声部呼应或双层低音（`橡皮低音` + `圆低音`）+ 留白呼吸。
+  - **处理留言**：当人类说“看留言”时，逐条处理 `编曲.json` 中的 `留言[]`，改完后**从 `留言` 数组删除已处理条目**并保存（窗口会自动重渲）。
+
+### 3. 交付铁律与联动 JsonCut
+1. **内部测试严禁自动放声**（不要为了测试去播放音频，靠 `出/结果.json` 的对点/每段响度以及对 `成品.wav` 跑 `听音 看歌 --拆` 做自检）。
+2. **置顶登记到最近列表**（UTF-8）：
+   - 编曲 → `%LOCALAPPDATA%\听音改片\编曲.最近.json` 首位：`{"路径":"<编曲.json绝对路径>","时":<ms>,"说":"<层数 · 小节数>","图":null,"认":null}`
+   - 听音 → `%LOCALAPPDATA%\听音改片\听音.最近.json` 首位：`{"路径":"<音频绝对路径>","时":<ms>,"说":"<时长，BPM，小节数>","图":null,"认":null}`
+3. **需要主人试听时主动拉起窗口**：
+   `Start-Process -FilePath "C:\Users\39173\Desktop\JsonSound\程序\JsonSound.exe" -ArgumentList '"<编曲.json或音频绝对路径>"'`
+4. **联动 JsonCut**：若配乐用于视频剪辑，需在 JsonCut 的 `project.json` 对应音频 `assets` 里写入 `sheetSrc`（`.谱.json`）和 `scoreSrc`（`编曲.json`）。
+
+### 4. Stage 2 & Stage 3 (P1/P2) 已落地能力与已知注意
+- **已落地（P1 内核丝滑度升级）**：
+  - **分层干声缓存与快混模式 (`编曲/编曲.py`)**：`出/.cache/`（`CACHE_VER = 1`，保留最新 96 条）按内容哈希缓存段落格/循环/点缀干声（含跨段 `收` 尾音补齐）并用 `manifest.json` 跳过未变中间 WAV；仅改 `混音`、`段落[].用` 或 `混响秒` 时 0 次乐器重新合成，2–5 秒完成快混。
+  - **Web Audio 0ms 分轨对齐与独奏响度补偿 (`编曲/页面/混音引擎.js` + `编曲.js`)**：使用解码缓存 `AudioBuffer` + 共享采样钟 `AudioBufferSourceNode` 消除漂移，并在开启 `S` / 鼓件单听时经 `revGain -> soloBusGain -> safetyLimiter -> masterGain` 做有界响度补偿（仅 `M` 静音不抽吸）。
+  - **SSE 实时进度与取消重渲 (`听音/界面.py` `SseBus` + `编曲/界面.py`)**：`编曲.py` 输出 `@@PROGRESS`（`1/5 循环 → 5/5 母带`），`/alive` 实时推送，`GET /status` & `/state` 返回 `'进度'`，`POST /cancel` 可安全中止后台渲染树而不破坏已有 `成品.wav` 与 `结果.json`。
+- **已落地（P2 体验统一、双向联动与发版隔离）**：
+  - **统一交互语法 (`听音/页面/听音.js` + `编曲/页面/编曲.js`)**：双端统一支持 `Ctrl+Wheel` 缩放、`Shift+Wheel` 横向平移、`Space` 播放/暂停、`ArrowLeft`/`ArrowRight` 按小节跳转（保留原有单指/滚轮直觉手势）。
+  - **听音结构面板与模板生成 (`听音/界面.py` + `听音/页面/听音.*`)**：底部可折叠详情抽屉展示 `歌词时间轴`（点击跳转）、`风格与情绪`、`编曲表`（`GET /lyrics`、`GET /arrangement` 并兼容预生成的 `歌.谱.json`）；支持「以此曲结构生成编曲模板」（`POST /template`）生成 starter `编曲.json`、置顶登记到 `编曲.最近.json` 并一键在编曲模式打开。
+  - **编曲直改微调与一键送到 JsonCut (`编曲/界面.py` + `编曲/页面/编曲.*`)**：支持直接在顶部修改 BPM（`PUT /tempo`）与按 `音色.py` 目录切换各层/鼓件音色（`PUT /instrument`），经撤销安全写回并自动触发快混/重渲；右上「送到 JsonCut」（`POST /send_jsoncut`）自动探测运行中的 JsonCut (`/api/jsonsound/import`) 或查找 `JSONCUT_EXE` / `../jsoncut/app/JsonCut.exe` 配合 `%LOCALAPPDATA%\JsonCut\recent.json` 启动。
+  - **非商用模型隔离与相对路径解耦 (`听音/听音.py` + `听段.py` + `拆层.py` + `编曲/*.py` + `程序/窗口.cs`)**：
+    - 设置环境变量 `JSONSOUND_COMMERCIAL_SAFE=1` 或仓库根目录 `config.json` 中 `"commercial_safe": true`，可彻底跳过非商用的 **SongFormer** 与 **MuQ-MuLan** 模型加载，100% 基于 MIT/BSD/CC0 的 Beat This + Demucs + Whisper + AST 运行并返回明确的跳过状态；默认本地未开启时保持原有完整行为。
+    - 全部运行时脚本均基于仓库根目录相对解析 `环境/` 与 `ffmpeg.exe`，并支持 `JSONSOUND_ENV_DIR`、`JSONSOUND_FFMPEG`、`JSONSOUND_SOUND_LIB`、`JSONSOUND_DATA_DIR` 等环境变量覆盖，同时兼容现有 `环境/` 目录连接（junction）。
+- **开发避让注意**：
+  - **开发期改合成器需清缓存**：`<out>/.cache/` 依赖 `层名 + 型/音/和弦/乐器` 与节拍时间等哈希；若开发时修改了 `编曲.py` / `音色.py` 的合成逻辑，对比音频前请删除 `<out>/.cache/` 或递增 `CACHE_VER`。
+  - **分轨解码与原子写入约定**：`AudioBufferSourceNode` 单听会在需要时以并发上限 4 解码完整 `听/*.wav` 到内存，并需用户交互触发 `AudioContext.resume()`；Python 端写入临时 WAV 必须使用 `.tmp.wav` 或显式 `format='WAV'` 再 `os.replace`，避免 `soundfile` 因 `.tmp` 扩展名报错或在取消时覆写旧的 `成品.wav`。
+
+---
+
+## 三、开发与维护指南（改造代码时）
+
+### 1. 核心文件地图
+| 路径 | 职责 |
+|---|---|
+| `程序/窗口.cs` | C# WinForms + WebView2 统一桌面壳 |
+| `程序/做程序.ps1` | 生成图标并调用 `csc.exe` 编译 `程序/JsonSound.exe` |
+| `听音/听音.py` | 听音主引擎：`看歌` / `排` / `验片`、Beat This、ERB 响度、图谱绘制 |
+| `听音/听段.py` / `听词.py` / `拆层.py` / `认层.py` | GPU 子进程（SongFormer+MuQ / Whisper / Demucs+53乐器 / AST） |
+| `听音/界面.py` + `听音/页面/*` | 共享本地 HTTP/SSE (`SseBus`) 基类 + 首页与听音 Canvas 界面 |
+| `编曲/编曲.py` | 5 步编曲渲染、`<out>/.cache/` 分层干声缓存与快混、侧链闪避、4 频段卷积混响、母带与对点 |
+| `编曲/音色.py` | 48kHz CC0 真乐器采样加载/变调/无缝拉长 + 程序合成器/鼓组 |
+| `编曲/界面.py` + `编曲/页面/*` | 编曲服务（`@@PROGRESS` 解析、`POST /cancel`）、文件监听重渲、编曲矩阵 UI、留言系统 |
+| `编曲/页面/混音引擎.js` | 纯 JS Web Audio `AudioBufferSourceNode` 0ms 分轨同步调度与独奏总线响度补偿 |
+| `自测/编曲.json` | 编曲流水线最小自测样例（运行 `编曲.py 做 自测/编曲.json`） |
+| `自测/test_fast_mix.py` / `自测/test_solo_audio.mjs` / `自测/test_stage3_features.py` | 零放声自动化测试：干声缓存/快混/SSE 取消、Web Audio 0ms 同步/独奏补偿、商用安全隔离/模板生成/编曲微调与 JsonCut 联动 |
+
+### 2. 常用构建与自测命令
+```powershell
+# 重编桌面外壳 程序/JsonSound.exe
+powershell -ExecutionPolicy Bypass -File "C:\Users\39173\Desktop\JsonSound\程序\做程序.ps1"
+
+# 编曲回归自测（输出到 自测/出/）
+"C:/Users/39173/Desktop/JsonSound/环境/配乐/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/编曲/编曲.py" 做 "C:/Users/39173/Desktop/JsonSound/自测/编曲.json"
+
+# 零放声自动化测试（干声缓存/快混/SSE取消 + Web Audio 0ms分轨/独奏补偿 + Stage 3 特性）
+"C:/Users/39173/Desktop/JsonSound/环境/配乐/.venv/Scripts/python.exe" -m unittest "C:/Users/39173/Desktop/JsonSound/自测/test_fast_mix.py" "C:/Users/39173/Desktop/JsonSound/自测/test_stage3_features.py" -v
+node --test "C:/Users/39173/Desktop/JsonSound/自测/test_solo_audio.mjs"
+
+# 单独启动本地页面调试（不经桌面壳）
+"C:/Users/39173/Desktop/JsonSound/环境/听音/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/听音/界面.py" "<歌.mp3>"
+"C:/Users/39173/Desktop/JsonSound/环境/配乐/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/编曲/界面.py" "<编曲.json>"
+```
+
+### 3. 修改代码时的注意事项
+- `编曲/界面.py` 通过 `importlib` 复用 `听音/界面.py` 的 HTTP/SSE 底座，改动 `听音/界面.py` 的服务基类时需同时验证编曲窗口。
+- `环境/` 是指向 `C:\Users\39173\Desktop\音画\环境` 的 NTFS 目录连接（含 4 套独立 `.venv`），迁移或打包分发前需统一环境策略。
+- 桌面端关闭窗口会直接 `Kill()` 子 Python 进程；如果改造后台渲染或拆层，需补齐进程树清理与 `busy(true)` 关闭保护。

@@ -27,7 +27,10 @@
   <div class="cap">
     <b>全曲结构</b>
     <span id="parts">分析中…</span>
-    <button id="split" class="secondary" aria-label="拆开分轨" title="拆成鼓、贝斯、其他、人声，每层都能单独听">拆开分轨</button>
+    <div class="cap-acts">
+      <button id="genTemplate" class="secondary" aria-label="以此曲结构生成编曲模板" title="按当前歌曲的速度、拍号与段落结构生成 编曲.json">以此曲结构生成编曲模板</button>
+      <button id="split" class="secondary" aria-label="拆开分轨" title="拆成鼓、贝斯、其他、人声，每层都能单独听">拆开分轨</button>
+    </div>
   </div>
   <div id="mapbox"><div id="rows" hidden></div><canvas id="map"></canvas></div>
 </section>
@@ -54,6 +57,26 @@
     </div>
   </div>
   <canvas id="zoom" tabindex="0" aria-label="乐曲细节波形与小节网格，左右拖动可定位播放位置"></canvas>
+</section>
+<section id="insights" class="card">
+  <div id="insightBar">
+    <div class="insight-tabs" role="tablist" aria-label="分析详情">
+      <button type="button" class="insight-tab" data-tab="lyrics" role="tab" aria-selected="false">歌词时间轴 <span id="lyricsCnt" class="tab-cnt"></span></button>
+      <button type="button" class="insight-tab" data-tab="mood" role="tab" aria-selected="false">风格与情绪</button>
+      <button type="button" class="insight-tab" data-tab="arr" role="tab" aria-selected="false">编曲表</button>
+    </div>
+    <div id="tplOffer" hidden>
+      <span id="tplMsg"></span>
+      <button id="openArr" type="button" class="accent-btn">在编曲中打开</button>
+      <button id="closeTplOffer" type="button" class="mini-x" aria-label="关闭提示">×</button>
+    </div>
+    <button id="insightToggle" type="button" class="secondary">展开详情</button>
+  </div>
+  <div id="insightBody" hidden>
+    <div id="panel-lyrics" class="insight-pane" hidden></div>
+    <div id="panel-mood" class="insight-pane" hidden></div>
+    <div id="panel-arr" class="insight-pane" hidden></div>
+  </div>
 </section>
 <footer id="say" class="quiet"></footer>
 <div id="wait"><b>正在分析这首歌</b><span class="quiet">大约 10 秒，首次分析完成后会自动缓存</span></div>

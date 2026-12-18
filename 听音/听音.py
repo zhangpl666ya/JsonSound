@@ -3,12 +3,63 @@
     排   剪辑.json           → 剪辑.时间表.json（"9.1" 这种小节.拍 → 帧号）
     验片 成片.mp4 时间表.json → 每个点差几帧；退出码 0 过了，1 没过，3 还有要看图判断的，2 用法不对
 """
-import argparse, hashlib, json, os, re, shutil, subprocess, sys
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-FFMPEG = str(HERE.parent / '环境/ffmpeg/ffmpeg.exe')
+
+
+def _repo_root():
+    env_root = os.environ.get('JSONSOUND_ROOT')
+    return Path(env_root).resolve() if env_root else HERE.parent
+
+
+def _env_dir():
+    override = os.environ.get('JSONSOUND_ENV_DIR')
+    return Path(override).resolve() if override else (_repo_root() / '环境')
+
+
+def _resolve_ffmpeg():
+    for key in ('JSONSOUND_FFMPEG', 'FFMPEG_PATH'):
+        val = os.environ.get(key)
+        if val:
+            return str(Path(val).resolve()) if os.path.sep in val or '/' in val else val
+    bundled = _env_dir() / 'ffmpeg/ffmpeg.exe'
+    if bundled.is_file():
+        return str(bundled)
+    return shutil.which('ffmpeg') or str(bundled)
+
+
+def _env_python(name):
+    key = {'听段': 'JSONSOUND_SECTION_PYTHON', '分轨': 'JSONSOUND_SPLIT_PYTHON'}.get(name)
+    if key and os.environ.get(key):
+        return Path(os.environ[key]).resolve()
+    return _env_dir() / name / '.venv/Scripts/python.exe'
+
+
+def is_commercial_safe():
+    """Return True when non-commercial models (SongFormer / MuQ-MuLan) must be isolated/skipped."""
+    val = os.environ.get('JSONSOUND_COMMERCIAL_SAFE')
+    if val is not None and val.strip() != '':
+        norm = val.strip().lower()
+        if norm in ('1', 'true', 'yes', 'on'):
+            return True
+        if norm in ('0', 'false', 'no', 'off'):
+            return False
+    cfg_override = os.environ.get('JSONSOUND_CONFIG')
+    cfg_path = Path(cfg_override).resolve() if cfg_override else (_repo_root() / 'config.json')
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding='utf-8-sig'))
+            if isinstance(cfg, dict) and 'commercial_safe' in cfg:
+                return bool(cfg['commercial_safe'])
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+FFMPEG = _resolve_ffmpeg()
 SR = 22050
 ACCENT, CHANGE = 5, 3   # 用有标准答案的歌调的，见 音频盲测/
 MOOD_GAP = .05          # 段比本曲别段高这么多才说；三首歌里 0.03 以下的差别来回乱跳
@@ -275,7 +326,14 @@ def hear(src):
     return sheet, unit, (B, freq, ts), {'拍': beats, '重拍': downs, '分': score}
 
 
-KEPT = Path(os.environ['LOCALAPPDATA']) / '听音改片'
+def _data_root():
+    override = os.environ.get('JSONSOUND_DATA_DIR')
+    if override:
+        return Path(override).resolve()
+    return Path(os.environ['LOCALAPPDATA']) / '听音改片'
+
+
+KEPT = _data_root()
 KEEP_SPLITS = 50                                                # 拆层最多留几首（C 盘，一首一两百 MB）
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()[:24]
 
@@ -291,12 +349,23 @@ def marks(src):
 
 def sections(src):
     """模型认的段落和风格。第一次半分钟上下，之后读记录。认不了就说为什么，不耽误别的"""
-    f = KEPT / '听段' / f'{sha(src)}-{sha(HERE / "听段.py")[:8]}.json'
+    if is_commercial_safe():
+        return {
+            '跳过': True,
+            '商业安全': True,
+            '原因': 'commercial_safe 模式已启用：已跳过非商用段落与风格情绪模型（SongFormer / MuQ-MuLan）',
+            '段': [],
+            '风格': [],
+        }
+    f = _data_root() / '听段' / f'{sha(src)}-{sha(HERE / "听段.py")[:8]}.json'
     if f.exists():
         return load(f)
-    py = HERE.parent / '环境/听段/.venv/Scripts/python.exe'
+    py = _env_python('听段')
     try:
-        r = subprocess.run([py, HERE / '听段.py', Path(src).resolve()], capture_output=True, encoding='utf-8', errors='replace', timeout=600)
+        bg_threads = str(max(1, min(2, (os.cpu_count() or 4) // 2)))
+        bg_env = {**os.environ, 'OMP_NUM_THREADS': bg_threads, 'MKL_NUM_THREADS': bg_threads, 'OPENBLAS_NUM_THREADS': bg_threads, 'TORCH_NUM_THREADS': bg_threads}
+        bg_flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
+        r = subprocess.run([py, HERE / '听段.py', Path(src).resolve()], capture_output=True, encoding='utf-8', errors='replace', timeout=600, env=bg_env, creationflags=bg_flags)
         got = json.loads(r.stdout.splitlines()[-1]) if r.returncode == 0 else None
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
         return {'错': str(e)[:200]}
@@ -311,10 +380,10 @@ def sections(src):
 
 def lyrics(src):
     """每句歌词和起止秒（Whisper，见 听词.py）。第一次十几秒，之后读记录。听不了就说为什么，不耽误别的"""
-    f = KEPT / '听词' / f'{sha(src)}-{sha(HERE / "听词.py")[:8]}.json'
+    f = _data_root() / '听词' / f'{sha(src)}-{sha(HERE / "听词.py")[:8]}.json'
     if f.exists():
         return load(f)
-    py = HERE.parent / '环境/听段/.venv/Scripts/python.exe'
+    py = _env_python('听段')
     try:
         r = subprocess.run([py, HERE / '听词.py', Path(src).resolve()], capture_output=True, encoding='utf-8', errors='replace', timeout=600, creationflags=subprocess.CREATE_NO_WINDOW)
         got = json.loads(r.stdout.splitlines()[-1]) if r.returncode == 0 else None
@@ -331,7 +400,7 @@ def lyrics(src):
 def layers(src, make=False, again=False):
     """拆好的几层：[{名, 属于, 文件, 响}…]，文件换成完整路径。没拆过又没说要拆，给 None；拆不了就说为什么。
     拆层.py 改过以后，旧版拆的照样拿来用（只是"其他"分得粗些），不重拆；again 才按新版重拆"""
-    box = KEPT / '拆层'
+    box = _data_root() / '拆层'
     d = box / f'{sha(src)}-{sha(HERE / "拆层.py")[:8]}'
     old = sorted((x for x in box.glob(f'{sha(src)}-*') if (x / '层.json').exists()), key=lambda x: -(x / '层.json').stat().st_mtime) if box.exists() else []
     if not (d / '层.json').exists() and old and not again:
@@ -340,7 +409,7 @@ def layers(src, make=False, again=False):
         if not make and not again:
             return None
         box.mkdir(parents=True, exist_ok=True)
-        py = HERE.parent / '环境/分轨/.venv/Scripts/python.exe'
+        py = _env_python('分轨')
         try:
             r = subprocess.run([py, HERE / '拆层.py', Path(src).resolve(), d], capture_output=True, encoding='utf-8', errors='replace', timeout=1200, creationflags=subprocess.CREATE_NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -573,6 +642,9 @@ def look(a):
     song['风格'] = heard.get('风格', [])
     if '情绪' in heard:
         song['情绪'] = heard['情绪']
+    if heard.get('跳过'):
+        song['商业安全'] = True
+        song['段落模型跳过'] = heard.get('原因', '')
     words = lyrics(src)
     if '句' in words:
         song['歌词'] = [{'位置': where(bars, a), '秒': a, '止': b, '词': t} for a, b, t in words['句']]
@@ -608,7 +680,10 @@ def look(a):
     for s in song['轻重']:
         print(f"  {s['从']:>3}–{s['到']:<3} {s['起']:6.1f}–{s['止']:<6.1f} 秒  力 {s['力']:3.1f}  {'▇' * round(s['力'] * 2)}" + ('  一路往上' if s['尾'] - s['头'] > 2 else '  一路往下' if s['头'] - s['尾'] > 2 else ''))
     print('主人标的高潮（以这个为准）：' + '；'.join(told) if told else '主人没标高潮。可以先用【副歌】，拿不准就请主人在"听音"窗口里标')
-    print('段落和风格没认出来：' + heard['错'] if '错' in heard else f'风格像：{"、".join(song["风格"]) or "认不准"}。【】是模型认的段落开头：副歌比较可信，别的名字常认错，只当线索')
+    if heard.get('跳过'):
+        print(heard.get('原因', 'commercial_safe 模式已跳过非商用段落与风格情绪模型'))
+    else:
+        print('段落和风格没认出来：' + heard['错'] if '错' in heard else f'风格像：{"、".join(song["风格"]) or "认不准"}。【】是模型认的段落开头：副歌比较可信，别的名字常认错，只当线索')
     if '情绪' in song:
         mood = song['情绪']
         print('情绪（MuQ-MuLan 拿整首和情绪词比；数只能比大小，和别的歌比才有意义）：' + '、'.join(f'{a}{x:+.2f}' for a, x in mood['整首'][:4]))
@@ -928,6 +1003,179 @@ def strip(path, fps, items, film, w=200):
         out.append(film.with_name(f'{film.stem}.验片{n // per + 1}.png'))
         img.save(out[-1])
     return out
+
+
+def register_recent(kind, path_str, desc, ident=None):
+    """置顶登记到最近打开列表（%LOCALAPPDATA%\\听音改片\\{kind}.最近.json）。"""
+    recent_file = _data_root() / f'{kind}.最近.json'
+    recent_file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        items = json.loads(recent_file.read_text(encoding='utf-8-sig'))
+        if not isinstance(items, list):
+            items = []
+    except (OSError, ValueError):
+        items = []
+    norm = str(Path(path_str).resolve())
+    items = [x for x in items if isinstance(x, dict) and str(x.get('路径', '')).lower() != norm.lower()]
+    items.insert(0, {'路径': norm, '时': int(time.time() * 1000), '说': desc, '图': None, '认': ident})
+    tmp = recent_file.with_suffix(f'.{os.getpid()}.tmp')
+    tmp.write_text('[\n' + ',\n'.join(json.dumps(x, ensure_ascii=False) for x in items[:60]) + '\n]', encoding='utf-8')
+    os.replace(tmp, recent_file)
+    return recent_file
+
+
+def generate_arrangement_template(src, sheet, parts_data=None, out_dir=None, register=True):
+    """按歌曲的速度、拍号与段落结构生成一份可直接打开渲染的 starter 编曲.json，并可选登记到编曲最近列表。"""
+    src = Path(src).resolve()
+    bars = sheet.get('小节') or []
+    total_bars = max(1, len(bars))
+    bpm = round(max(20.0, min(320.0, float(sheet.get('速度') or 120.0))), 1)
+    meter = max(1, int(sheet.get('每小节拍') or 4))
+    grid = 4
+    per_bar = meter * grid
+    t0 = round(max(0.0, float(bars[0]['起'])), 3) if bars else 0.0
+
+    kick_beats = {0, 3 * grid} if meter == 6 else ({0, 2 * grid} if meter >= 4 else {0})
+    snare_beats = {grid, 3 * grid} if meter >= 4 else {grid} if meter >= 2 else set()
+    kick_a = ''.join('x' if k in kick_beats else '.' for k in range(per_bar))
+    snare_a = ''.join('x' if k in snare_beats else '.' for k in range(per_bar))
+    hat_a = ''.join('x' if k % 2 == 0 else '.' for k in range(per_bar))
+    kick_b = ''.join('x' if k == 0 else '.' for k in range(per_bar))
+    hat_b = ''.join('x' if k % grid == 0 else '.' for k in range(per_bar))
+
+    layers = [
+        {
+            '名': '鼓',
+            '乐器': {'底鼓': '底鼓', '军鼓': '军鼓', '踩镲': '踩镲'},
+            '型': {
+                'A': {'底鼓': kick_a, '军鼓': snare_a, '踩镲': hat_a},
+                'B': {'底鼓': kick_b, '军鼓': snare_a, '踩镲': hat_b},
+            },
+        },
+        {
+            '名': '和弦',
+            '乐器': '钢琴和弦',
+            '音区': 64,
+            '和弦': {'A': 'C | G | Am | F'},
+            '型': {'A': 'x' + '-' * (per_bar - 1)},
+        },
+        {
+            '名': '贝斯',
+            '乐器': '圆低音',
+            '贝斯': True,
+            '音': {
+                'A': ' | '.join(
+                    ' '.join(root if k == 0 else '-' if k < grid else '.' for k in range(per_bar))
+                    for root in ('C2', 'G2', 'A2', 'F2')
+                )
+            },
+        },
+        {
+            '名': '旋律',
+            '乐器': '钢琴',
+            '主旋律': True,
+            '音': {
+                'A': ' '.join(
+                    'E5' if k == 0 else 'G5' if k == grid else 'C5' if meter >= 3 and k == 2 * grid else '.'
+                    for k in range(per_bar)
+                )
+            },
+        },
+    ]
+
+    sec_specs = []
+    raw_parts = (parts_data or {}).get('段') if isinstance(parts_data, dict) else None
+    if raw_parts and bars:
+        starts = []
+        for p in raw_parts:
+            try:
+                t_start = float(p.get('起', 0))
+            except (TypeError, ValueError):
+                continue
+            idx = min(range(len(bars)), key=lambda i: abs(bars[i]['起'] - t_start))
+            nm = str(p.get('名') or '段落').strip() or '段落'
+            if not starts:
+                starts.append((0, nm if idx == 0 else '前奏'))
+                if idx > 0:
+                    starts.append((idx, nm))
+            elif idx > starts[-1][0]:
+                starts.append((idx, nm))
+        for i, (a, nm) in enumerate(starts):
+            z = starts[i + 1][0] if i + 1 < len(starts) else len(bars)
+            if z > a:
+                sec_specs.append((nm, z - a, a, z))
+    elif sheet.get('轻重') and bars:
+        dyn = sheet['轻重']
+        for idx, s in enumerate(dyn):
+            a = max(0, int(s.get('从', 1)) - 1)
+            z = min(len(bars), int(s.get('到', a + 1)))
+            if sec_specs and a > sec_specs[-1][3]:
+                a = sec_specs[-1][3]
+            if z <= a:
+                continue
+            force_val = float(s.get('力', 5.0))
+            has_top = any(b.get('高潮') for b in bars[a:z])
+            if has_top or force_val >= 6.0:
+                nm = '副歌'
+            elif idx == 0 and force_val < 5.5:
+                nm = '前奏'
+            elif idx == len(dyn) - 1 and force_val < 5.5:
+                nm = '尾奏'
+            else:
+                nm = '主歌'
+            sec_specs.append((nm, z - a, a, z))
+        if sec_specs and sec_specs[-1][3] < len(bars):
+            nm, n, a, _ = sec_specs[-1]
+            sec_specs[-1] = (nm, len(bars) - a, a, len(bars))
+    if not sec_specs:
+        sec_specs = [('主段', total_bars, 0, total_bars)]
+
+    sections_out = []
+    for nm, nbars, a, z in sec_specs:
+        has_top = any(b.get('高潮') for b in bars[a:z]) if bars else False
+        if has_top or '副歌' in nm or '高潮' in nm:
+            use = {'鼓': 'A', '和弦': 'A', '贝斯': 'A', '旋律': 'A'}
+        elif nm in ('前奏', '尾奏', '没声音'):
+            use = {'和弦': 'A', '旋律': 'A'}
+        else:
+            use = {'鼓': 'B', '和弦': 'A', '贝斯': 'A'}
+        sections_out.append({'名': nm, '小节': int(nbars), '用': use})
+
+    score_data = {
+        '名': f'{src.stem}（编曲模板）',
+        '速度': bpm,
+        '每小节拍': meter,
+        '每拍格': grid,
+        '开头空': t0,
+        '参考音频': str(src),
+        '层': layers,
+        '循环': {'小节': min(4, total_bars), '用': {'鼓': 'A', '和弦': 'A', '贝斯': 'A', '旋律': 'A'}},
+        '段落': sections_out,
+        '混音': {'鼓': -1.0, '和弦': -2.0, '贝斯': -1.0, '旋律': 0.0},
+        '响度': -14,
+        '母带': '轻',
+        '混响秒': 0.35,
+        '尾巴秒': 1.5,
+    }
+
+    if out_dir is not None:
+        target_dir = Path(out_dir).resolve()
+    else:
+        target_dir = src.parent / f'{src.stem}_编曲'
+        suffix = 2
+        while (target_dir / '编曲.json').exists():
+            target_dir = src.parent / f'{src.stem}_编曲_{suffix}'
+            suffix += 1
+    target_dir.mkdir(parents=True, exist_ok=True)
+    score_path = target_dir / '编曲.json'
+    tmp = score_path.with_suffix(f'.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(score_data, ensure_ascii=False, indent=1), encoding='utf-8')
+    os.replace(tmp, score_path)
+
+    sum_bars = sum(s['小节'] for s in sections_out)
+    if register:
+        register_recent('编曲', str(score_path), f'{len(layers)} 层 · {sum_bars} 小节')
+    return score_path, score_data
 
 
 if __name__ == '__main__':

@@ -14,6 +14,14 @@ export const pickOther = () => {
   else location.reload();
 };
 export const busy = on => host?.postMessage(on ? 'busy' : 'idle');
+/** 拍号格式：优先读谱里的 拍号 / 拍号分母 / 分母，否则 6/9/12 拍按 /8、其余按 /4 */
+export function timeSig(meter, meta) {
+  if (typeof meta?.拍号 === 'string' && meta.拍号.includes('/')) return meta.拍号;
+  const num = Number(meter) || 4;
+  const rawDen = Number(meta?.拍号分母 ?? meta?.分母 ?? meta?.denominator);
+  const den = Number.isFinite(rawDen) && rawDen > 0 ? rawDen : ([6, 9, 12].includes(num) ? 8 : 4);
+  return `${num}/${den}`;
+}
 /** 列表里这个文件显示什么：一句话，和画好封面的 canvas（不给就留着原来的）。认：内容的记号，同一首歌换了地方，列表里还是一行 */
 export const card = (说, pic, 认) => host?.postMessage({ 说, ...(认 && { 认 }), ...(pic && { 图: pic.toDataURL('image/png') }) });
 

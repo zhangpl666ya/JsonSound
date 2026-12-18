@@ -6,10 +6,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -33,8 +35,12 @@ class Window : Form {
     [StructLayout(LayoutKind.Sequential)] struct NCCALCSIZE_PARAMS { public RECT rgrc0, rgrc1, rgrc2; public IntPtr lppos; }
     [StructLayout(LayoutKind.Sequential)] struct MARGINS { public int Left, Right, Top, Bottom; }
 
+    const string SingleInstanceMutexName = "JsonSound_SingleInstance_Mutex_v1";
+    const string SingleInstancePipeName = "JsonSound_SingleInstance_Pipe_v1";
+
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr how);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int dwProcessId);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
@@ -48,7 +54,9 @@ class Window : Form {
     readonly Label wait = new Label();
     readonly Button pick = new Button();
     readonly float scale;
-    int turn; bool busy; string now; string mode = "听音"; bool lastMaximized;
+    readonly CancellationTokenSource pipeCts = new CancellationTokenSource();
+    int turn; bool busy; string now; string opening; string mode = "听音"; bool lastMaximized;
+    bool pipeStarted; bool webReady; string queuedPath;
     Process activeProc;
 
     public class Past { public string 路径 { get; set; } public long 时 { get; set; } public string 说 { get; set; } public string 图 { get; set; } public string 认 { get; set; } }
@@ -90,11 +98,47 @@ class Window : Form {
         z-index: 99999;
         display: flex;
         align-items: center;
-        justify-content: flex-end;
-        padding: 0 8px;
+        justify-content: space-between;
+        padding: 0 8px 0 12px;
         pointer-events: auto;
         user-select: none;
         background: transparent;
+      }
+      #jsonsound-chrome .jc-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      #jsonsound-chrome .jc-left .home {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 26px;
+        padding: 0 10px 0 6px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: #475569;
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.14s ease, color 0.14s ease;
+      }
+      #jsonsound-chrome .jc-left .home svg {
+        width: 15px;
+        height: 15px;
+        fill: currentColor;
+      }
+      #jsonsound-chrome .jc-left .home:hover {
+        background: rgba(22, 32, 44, 0.07);
+        color: #111827;
+      }
+      #jsonsound-chrome .jc-crumb {
+        font-size: 11.5px;
+        color: #94a3b8;
+        letter-spacing: 0.01em;
+        pointer-events: none;
       }
       #jsonsound-chrome .jc-btns {
         display: flex;
@@ -137,19 +181,34 @@ class Window : Form {
     `;
     document.head.appendChild(style);
 
-    if (document.querySelector('main .topbar')) {
+    const isHome = !!document.querySelector('main .topbar');
+    const isSub = !isHome && !!document.querySelector('header.card');
+    if (isHome) {
       document.body.classList.add('jsonsound-home');
-    } else if (document.querySelector('header.card')) {
+    } else if (isSub) {
       document.body.classList.add('jsonsound-subpage');
     }
 
     const bar = document.createElement('div');
     bar.id = 'jsonsound-chrome';
-    bar.innerHTML = '<div class=""jc-btns"">'
+    bar.innerHTML = '<div class=""jc-left""></div><div class=""jc-btns"">'
       + '<button class=""jc-btn"" data-act=""min"" title=""最小化"">' + svgMin + '</button>'
       + '<button class=""jc-btn"" data-act=""max"" title=""最大化"">' + svgMax + '</button>'
       + '<button class=""jc-btn jc-close"" data-act=""close"" title=""关闭"">' + svgClose + '</button>'
       + '</div>';
+
+    if (isSub) {
+      const leftSlot = bar.querySelector('.jc-left');
+      const homeBtn = document.querySelector('header.card .home');
+      if (homeBtn && leftSlot) {
+        homeBtn.hidden = false;
+        leftSlot.appendChild(homeBtn);
+        const crumb = document.createElement('span');
+        crumb.className = 'jc-crumb';
+        crumb.textContent = document.getElementById('arr') ? 'JsonSound · 编曲' : 'JsonSound · 听音';
+        leftSlot.appendChild(crumb);
+      }
+    }
 
     bar.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -181,17 +240,45 @@ class Window : Form {
 })();
 ";
 
+    static string ResolveCliPath(string[] args) {
+        if (args == null || args.Length == 0 || string.IsNullOrWhiteSpace(args[0])) return "";
+        try { return Path.GetFullPath(args[0]); }
+        catch { return args[0]; }
+    }
+
+    static void SendToRunningInstance(string path) {
+        try { AllowSetForegroundWindow(-1); } catch { }
+        try {
+            using (var client = new NamedPipeClientStream(".", SingleInstancePipeName, PipeDirection.Out)) {
+                client.Connect(3000);
+                using (var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true }) {
+                    writer.WriteLine(path ?? "");
+                }
+            }
+            return;
+        } catch { }
+        foreach (var p in Process.GetProcessesByName(Me).Where(p => p.Id != Process.GetCurrentProcess().Id && p.MainWindowHandle != IntPtr.Zero)) {
+            if (IsIconic(p.MainWindowHandle)) ShowWindow(p.MainWindowHandle, 9);
+            SetForegroundWindow(p.MainWindowHandle);
+            break;
+        }
+    }
+
     [STAThread]
     static void Main(string[] args) {
         SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        if (args.Length == 0)
-            foreach (var p in Process.GetProcessesByName(Me).Where(p => p.Id != Process.GetCurrentProcess().Id && p.MainWindowHandle != IntPtr.Zero)) {
-                if (IsIconic(p.MainWindowHandle)) ShowWindow(p.MainWindowHandle, 9);
-                SetForegroundWindow(p.MainWindowHandle); return;
+        var cliPath = ResolveCliPath(args);
+        bool createdNew;
+        using (var mutex = new Mutex(true, SingleInstanceMutexName, out createdNew)) {
+            if (!createdNew) {
+                SendToRunningInstance(cliPath);
+                return;
             }
-        Directory.CreateDirectory(Data);
-        Application.Run(new Window(args.Length > 0 ? args[0] : null));
+            Directory.CreateDirectory(Data);
+            Application.Run(new Window(string.IsNullOrEmpty(cliPath) ? null : cliPath));
+            GC.KeepAlive(mutex);
+        }
     }
 
     Window(string file) {
@@ -216,7 +303,9 @@ class Window : Form {
         Shown += async (s, e) => await Begin(file);
         FormClosing += (s, e) => {
             if (busy && MessageBox.Show(this, "正在导出声音，现在关掉这次就白出了。\n\n要关吗？", Me, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { e.Cancel = true; return; }
-            KillActiveProcAsync();
+            turn++;
+            try { pipeCts.Cancel(); } catch { }
+            KillActiveProc(true);
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             File.WriteAllText(PlaceFile, string.Join(" ", b.X, b.Y, b.Width, b.Height, WindowState == FormWindowState.Maximized ? 1 : 0));
         };
@@ -258,6 +347,78 @@ class Window : Form {
         int roundCorners = 2; DwmSetWindowAttribute(Handle, 33, ref roundCorners, 4);
         var margins = new MARGINS { Left = 0, Right = 0, Top = 0, Bottom = 1 };
         DwmExtendFrameIntoClientArea(Handle, ref margins);
+        if (!pipeStarted) {
+            pipeStarted = true;
+            StartPipeServer();
+        }
+    }
+
+    void StartPipeServer() {
+        Task.Run(async () => {
+            var token = pipeCts.Token;
+            while (!token.IsCancellationRequested) {
+                NamedPipeServerStream server = null;
+                bool retryDelay = false;
+                try {
+                    server = new NamedPipeServerStream(
+                        SingleInstancePipeName,
+                        PipeDirection.In,
+                        NamedPipeServerStream.MaxAllowedServerInstances,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous
+                    );
+                    await server.WaitForConnectionAsync(token).ConfigureAwait(false);
+                    using (var reader = new StreamReader(server, Encoding.UTF8, true, 4096, true)) {
+                        var line = await reader.ReadLineAsync().ConfigureAwait(false);
+                        var msg = line ?? "";
+                        Later(() => OnExternalActivate(msg));
+                    }
+                } catch (OperationCanceledException) {
+                    break;
+                } catch {
+                    retryDelay = true;
+                } finally {
+                    if (server != null) {
+                        try { server.Dispose(); } catch { }
+                    }
+                }
+                if (retryDelay) {
+                    try { await Task.Delay(100, token).ConfigureAwait(false); } catch { break; }
+                }
+            }
+        });
+    }
+
+    void BringToFrontWindow() {
+        if (WindowState == FormWindowState.Minimized || IsIconic(Handle)) {
+            ShowWindow(Handle, 9);
+        }
+        if (!Visible) Show();
+        Activate();
+        SetForegroundWindow(Handle);
+    }
+
+    void OnExternalActivate(string path) {
+        BringToFrontWindow();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!webReady) {
+            queuedPath = path;
+            return;
+        }
+        OpenExternalPath(path);
+    }
+
+    void OpenExternalPath(string path) {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch { return; }
+        if (!File.Exists(full)) {
+            MessageBox.Show(this, "找不到文件：\n" + full, Me, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var current = now ?? opening;
+        if (current != null && Same(current, full) && IsProcRunning(activeProc)) return;
+        Open(full, KindOf(full));
     }
 
     protected override void WndProc(ref Message m) {
@@ -302,7 +463,30 @@ class Window : Form {
             await web.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, Path.Combine(Data, "页面缓存")));
         } catch (Exception e) { Say("这台电脑缺少显示页面的组件（WebView2）\n\n" + e.Message, false); return; }
         var o = web.CoreWebView2.Settings;
-        o.AreDefaultContextMenusEnabled = o.AreBrowserAcceleratorKeysEnabled = o.IsZoomControlEnabled = o.IsStatusBarEnabled = o.AreDevToolsEnabled = false;
+        o.AreDefaultContextMenusEnabled = true;
+        o.AreBrowserAcceleratorKeysEnabled = o.IsZoomControlEnabled = o.IsStatusBarEnabled = o.AreDevToolsEnabled = false;
+        var editMenuItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "undo", "redo", "cut", "copy", "paste", "pasteAndMatchStyle", "delete", "selectAll"
+        };
+        web.CoreWebView2.ContextMenuRequested += (s, e) => {
+            if (!e.ContextMenuTarget.IsEditable && !e.ContextMenuTarget.HasSelection) {
+                e.Handled = true;
+                return;
+            }
+            var items = e.MenuItems;
+            for (int i = items.Count - 1; i >= 0; i--) {
+                var item = items[i];
+                if (item.Kind == CoreWebView2ContextMenuItemKind.Separator) continue;
+                if (!editMenuItems.Contains(item.Name ?? "")) items.RemoveAt(i);
+            }
+            for (int i = items.Count - 1; i >= 0; i--) {
+                if (items[i].Kind != CoreWebView2ContextMenuItemKind.Separator) continue;
+                if (i == 0 || i == items.Count - 1 || items[i - 1].Kind == CoreWebView2ContextMenuItemKind.Separator) {
+                    items.RemoveAt(i);
+                }
+            }
+            if (items.Count == 0) e.Handled = true;
+        };
         await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(FramelessChromeScript);
         web.CoreWebView2.SetVirtualHostNameToFolderMapping("home.example", Path.GetFullPath(Here + @"..\听音\页面"), CoreWebView2HostResourceAccessKind.Allow);
         Directory.CreateDirectory(Covers); web.CoreWebView2.SetVirtualHostNameToFolderMapping("cover.example", Covers, CoreWebView2HostResourceAccessKind.Allow);
@@ -334,24 +518,66 @@ class Window : Form {
             else if (say == "busy" || say == "idle") busy = say == "busy";
             else if (say == "drop") { var f = e.AdditionalObjects.OfType<CoreWebView2File>().FirstOrDefault(); if (f != null) { var path = f.Path; BeginInvoke((Action)(() => Open(path, KindOf(path)))); } }
         };
-        if (file != null && File.Exists(file)) Open(file, KindOf(file)); else Home();
+        webReady = true;
+        var target = queuedPath ?? file;
+        queuedPath = null;
+        if (!string.IsNullOrWhiteSpace(target) && File.Exists(target)) Open(target, KindOf(target)); else Home();
     }
 
-    void KillActiveProcAsync() {
-        var old = activeProc;
-        activeProc = null;
+    static bool IsProcRunning(Process proc) {
+        if (proc == null) return false;
+        try { return !proc.HasExited; }
+        catch { return false; }
+    }
+
+    static void KillProcessTree(Process proc) {
+        if (proc == null) return;
+        int pid;
+        try {
+            if (proc.HasExited) return;
+            pid = proc.Id;
+        } catch {
+            return;
+        }
+        try {
+            var psi = new ProcessStartInfo("taskkill", "/T /F /PID " + pid) {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using (var tk = Process.Start(psi)) {
+                if (tk != null) {
+                    tk.OutputDataReceived += (s, e) => { };
+                    tk.ErrorDataReceived += (s, e) => { };
+                    tk.BeginOutputReadLine();
+                    tk.BeginErrorReadLine();
+                    tk.WaitForExit(3000);
+                }
+            }
+        } catch { }
+        try {
+            if (!proc.HasExited) proc.Kill();
+        } catch { }
+    }
+
+    void KillActiveProc(bool wait) {
+        var old = Interlocked.Exchange(ref activeProc, null);
         if (old == null) return;
-        Task.Run(() => {
-            try { if (!old.HasExited) old.Kill(); } catch { }
-        });
+        if (wait) {
+            KillProcessTree(old);
+        } else {
+            Task.Run(() => KillProcessTree(old));
+        }
     }
 
     void Home() {
         if (busy) { MessageBox.Show(this, "正在导出声音，等它导出完再回列表", Me); return; }
-        turn++; now = null; Text = Me;
+        turn++; now = null; opening = null; Text = Me;
         try { web.CoreWebView2.Stop(); } catch { }
         web.CoreWebView2.Navigate("https://home.example/" + Uri.EscapeDataString("首页.html"));
-        KillActiveProcAsync();
+        KillActiveProc(false);
     }
 
     object PackList(string kind) {
@@ -401,16 +627,19 @@ class Window : Form {
 
     void Open(string file, string kind) {
         if (busy) { MessageBox.Show(this, "正在导出声音，等它导出完再打开别的", Me); return; }
-        KillActiveProcAsync();
+        KillActiveProc(false);
         file = Path.GetFullPath(file); mode = kind == "编曲" ? "编曲" : "听音"; var arr = mode == "编曲";
+        now = null; opening = file;
         int mine = ++turn; var said = new StringBuilder(); bool got = false;
         Say("正在打开\n" + (arr ? Path.GetFileName(Path.GetDirectoryName(file)) : Path.GetFileNameWithoutExtension(file)), false);
         try { web.CoreWebView2.Stop(); } catch { }
         web.CoreWebView2.Navigate("about:blank");
         var p = new Process { EnableRaisingEvents = true };
         activeProc = p;
+        var envDir = Environment.GetEnvironmentVariable("JSONSOUND_ENV_DIR");
+        var envRoot = string.IsNullOrWhiteSpace(envDir) ? Path.GetFullPath(Here + @"..\环境") : Path.GetFullPath(envDir);
         p.StartInfo = new ProcessStartInfo(
-            Path.GetFullPath(Here + (arr ? @"..\环境\配乐\.venv\Scripts\python.exe" : @"..\环境\听音\.venv\Scripts\python.exe")),
+            Path.Combine(envRoot, arr ? @"配乐\.venv\Scripts\python.exe" : @"听音\.venv\Scripts\python.exe"),
             "\"" + Path.GetFullPath(Here + (arr ? @"..\编曲\界面.py" : @"..\听音\界面.py")) + "\" \"" + file + "\""
         ) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -424,7 +653,7 @@ class Window : Form {
                 got = true;
                 Later(() => {
                     if (mine != turn) return;
-                    var all = Recent(mode); Touch(all, file); Keep(mode, all); now = file;
+                    var all = Recent(mode); Touch(all, file); Keep(mode, all); opening = null; now = file;
                     web.CoreWebView2.Navigate(new Uri(e.Data.Trim()).AbsoluteUri);
                 });
             }
@@ -433,14 +662,22 @@ class Window : Form {
         p.Exited += (s, e) => {
             try { p.WaitForExit(); } catch { }
             string all; lock (said) all = said.ToString().Trim();
+            Interlocked.CompareExchange(ref activeProc, null, p);
             try { p.Dispose(); } catch { }
             Later(() => {
                 if (mine != turn) return;
+                opening = null; now = null;
                 if (got) { busy = false; Say("后台停了。改动都已经存好，重新打开就行", true); }
                 else Say("打不开\n\n" + (all.Length > 500 ? all.Substring(all.Length - 500) : all), true);
             });
         };
-        try { p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); } catch (Exception e) { Say("打不开\n\n" + e.Message, true); }
+        try { p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); }
+        catch (Exception e) {
+            Interlocked.CompareExchange(ref activeProc, null, p);
+            opening = null;
+            try { p.Dispose(); } catch { }
+            Say("打不开\n\n" + e.Message, true);
+        }
     }
 
     void Later(Action f) { try { if (!IsDisposed) BeginInvoke(f); } catch (InvalidOperationException) { } }

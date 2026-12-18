@@ -2,10 +2,54 @@
     环境/听段/.venv/Scripts/python.exe 听段.py 歌
 段落用 SongFormer，风格和情绪用 MuQ-MuLan（只许非商用）。8 GB 显存够用，一首歌一分钟上下。
 """
-import json, os, subprocess, sys, warnings
+import json, os, shutil, subprocess, sys, warnings
 from pathlib import Path
 
-H = Path(__file__).resolve().parents[1] / '环境/听段'
+HERE = Path(__file__).resolve().parent
+
+
+def _repo_root():
+    env_root = os.environ.get('JSONSOUND_ROOT')
+    return Path(env_root).resolve() if env_root else HERE.parent
+
+
+def _env_dir():
+    override = os.environ.get('JSONSOUND_ENV_DIR')
+    return Path(override).resolve() if override else (_repo_root() / '环境')
+
+
+def _is_commercial_safe():
+    val = os.environ.get('JSONSOUND_COMMERCIAL_SAFE')
+    if val is not None and val.strip() != '':
+        norm = val.strip().lower()
+        if norm in ('1', 'true', 'yes', 'on'):
+            return True
+        if norm in ('0', 'false', 'no', 'off'):
+            return False
+    cfg_override = os.environ.get('JSONSOUND_CONFIG')
+    cfg_path = Path(cfg_override).resolve() if cfg_override else (_repo_root() / 'config.json')
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding='utf-8-sig'))
+            if isinstance(cfg, dict) and 'commercial_safe' in cfg:
+                return bool(cfg['commercial_safe'])
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def _resolve_ffmpeg():
+    for key in ('JSONSOUND_FFMPEG', 'FFMPEG_PATH'):
+        val = os.environ.get(key)
+        if val:
+            return str(Path(val).resolve()) if os.path.sep in val or '/' in val else val
+    bundled = _env_dir() / 'ffmpeg/ffmpeg.exe'
+    if bundled.is_file():
+        return str(bundled)
+    return shutil.which('ffmpeg') or str(bundled)
+
+
+H = _env_dir() / '听段'
 os.environ.update(HF_HUB_OFFLINE='1', SONGFORMER_LOCAL_DIR=str(H / 'SongFormer'))
 sys.path.append(str(H / 'SongFormer'))
 warnings.filterwarnings('ignore')
@@ -13,6 +57,15 @@ NAMES = {'intro': '前奏', 'verse': '主歌', 'pre-chorus': '铺垫', 'prechoru
 
 
 def main(song):
+    if _is_commercial_safe():
+        print(json.dumps({
+            '跳过': True,
+            '商业安全': True,
+            '原因': 'commercial_safe 模式已启用：已跳过非商用段落与风格情绪模型（SongFormer / MuQ-MuLan）',
+            '段': [],
+            '风格': [],
+        }, ensure_ascii=False))
+        return
     import numpy as np, torch
     from omegaconf import OmegaConf
     from safetensors import safe_open
@@ -23,7 +76,7 @@ def main(song):
     from modeling_songformer import SongFormerModel
     if not torch.cuda.is_available():
         sys.exit('要有英伟达显卡才能认段落')
-    ff = H.parent / 'ffmpeg/ffmpeg.exe'
+    ff = _resolve_ffmpeg()
     y = np.frombuffer(subprocess.run([ff, '-v', 'error', '-nostdin', '-i', song, '-vn', '-af', 'aresample=24000:async=1:first_pts=0', '-ac', '1', '-f', 'f32le', '-'], capture_output=True, check=True).stdout, np.float32).copy()
     half = lambda: torch.autocast('cuda', torch.bfloat16)
 

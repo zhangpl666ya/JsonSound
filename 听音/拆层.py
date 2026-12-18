@@ -8,9 +8,17 @@ AST 认出别的乐器就用它的说法，它认不出（合成器多半这样�
 import json, os, shutil, sys, warnings
 from pathlib import Path
 
+def _env_dir():
+    override = os.environ.get('JSONSOUND_ENV_DIR')
+    if override:
+        return Path(override).resolve()
+    root = os.environ.get('JSONSOUND_ROOT')
+    return (Path(root).resolve() if root else Path(__file__).resolve().parents[1]) / '环境'
+
+
 os.environ['HF_HUB_OFFLINE'] = '1'
 warnings.filterwarnings('ignore')
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '环境/分轨/细分'))
+sys.path.insert(0, str(_env_dir() / '分轨/细分'))
 PER = 20                                                                   # 每秒记几次响度，画图用
 # 大类 → 53 种里属于它的。每类只取整首最响的那一个，不加起来：几个头会重叠，加起来会把别的乐器的残渣也算进来
 KIND = {'钢琴': ['piano', 'keys', 'digital-piano', 'harpsichord'], '合成器': ['synth'],
@@ -89,7 +97,7 @@ def main(song, out):
 def rename(d):
     """叫 认层.py 另认一次名字，改 层.json 里的"名"，原来的说法留在"拆的说"。认不了照旧"""
     import subprocess
-    py = Path(__file__).resolve().parents[1] / '环境/听段/.venv/Scripts/python.exe'
+    py = Path(os.environ['JSONSOUND_SECTION_PYTHON']).resolve() if os.environ.get('JSONSOUND_SECTION_PYTHON') else (_env_dir() / '听段/.venv/Scripts/python.exe')
     try:
         r = subprocess.run([py, Path(__file__).with_name('认层.py'), d], capture_output=True, encoding='utf-8', errors='replace', timeout=600, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         said = json.loads(r.stdout.strip().splitlines()[-1])

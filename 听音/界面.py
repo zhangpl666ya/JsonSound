@@ -1,7 +1,7 @@
 """听音的页面，和改片共用的本机小服务：只听 127.0.0.1，要带钥匙才答应；窗口关了几秒后自己退出。
     界面.py 歌 或 歌.谱.json    打印网址；窗口由 ../程序/听音.exe 开
 """
-import atexit, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, threading, time
+import atexit, hashlib, json, os, queue, secrets, shutil, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -14,7 +14,7 @@ TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=u
          '.jpg': 'image/jpeg', '.wav': 'audio/wav', '.flac': 'audio/flac', '.ttf': 'font/ttf', '.otf': 'font/otf'}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; object-src 'none'; base-uri 'none'"
 KEY = secrets.token_urlsafe(16)
-HEARD = Path(os.environ['LOCALAPPDATA']) / '听音改片/听过'   # 听过的歌，再开不用重听；删了也没事，会重新听
+HEARD = ting._data_root() / '听过'   # 听过的歌，再开不用重听；删了也没事，会重新听
 
 
 class Once:
@@ -40,7 +40,48 @@ def song_wav(src, start=0, length=None):
     return out
 
 
-def serve(routes, folders, watch=None, stay=8):
+class SseBus:
+    """线程安全的轻量 SSE 事件总线：支持即时推送与最新快照补发。"""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._subs = set()
+        self._latest = None
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=64)
+        with self._lock:
+            self._subs.add(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self._lock:
+            self._subs.discard(q)
+
+    @property
+    def latest(self):
+        with self._lock:
+            return self._latest
+
+    def publish(self, event, data):
+        payload = (str(event), json.dumps(data, ensure_ascii=False))
+        with self._lock:
+            self._latest = payload
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(payload)
+                except queue.Full:
+                    pass
+
+
+def serve(routes, folders, watch=None, stay=8, bus=None):
     """routes：{'GET /x': f(请求体, 参数) → Path | (类型, bytes) | 能变 json 的}；folders：{'/前缀/': 文件夹}，能直接取的文件；watch：它变了就告诉页面"""
     state = {'open': 0, 'left': time.time() + 60}
 
@@ -60,19 +101,57 @@ def serve(routes, folders, watch=None, stay=8):
             size, kind = p.stat().st_size, TYPES.get(p.suffix.lower(), 'application/octet-stream')
             want = self.headers.get('range', '')
             if not want.startswith('bytes='):
-                return self.reply(200, kind, p.read_bytes(), [('accept-ranges', 'bytes')])
-            a, b = (want[6:].split('-') + [''])[:2]
-            a = int(a) if a else max(0, size - int(b or 0))
-            b = min(int(b), size - 1) if b and want[6] != '-' else size - 1
+                a, b, code, extra = 0, size - 1, 200, [('accept-ranges', 'bytes')]
+            else:
+                ra, rb = (want[6:].split('-') + [''])[:2]
+                a = int(ra) if ra else max(0, size - int(rb or 0))
+                b = min(int(rb), size - 1) if rb and want[6] != '-' else size - 1
+                code, extra = 206, [('accept-ranges', 'bytes'), ('content-range', f'bytes {a}-{b}/{size}')]
+            length = max(0, b - a + 1)
+            cache = 'private, max-age=3600' if kind.startswith(('audio/', 'video/')) else 'no-cache'
+            self.send_response(code)
+            for k, v in [('content-type', kind), ('content-length', str(length)), ('cache-control', cache), ('content-security-policy', CSP), *extra]:
+                self.send_header(k, v)
+            self.end_headers()
             with open(p, 'rb') as f:
                 f.seek(a)
-                self.reply(206, kind, f.read(b - a + 1), [('accept-ranges', 'bytes'), ('content-range', f'bytes {a}-{b}/{size}')])
+                rem = length
+                while rem > 0:
+                    chunk = f.read(min(262144, rem))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    rem -= len(chunk)
 
         def alive(self):
             self.send_response(200)
             self.send_header('content-type', 'text/event-stream')
+            self.send_header('cache-control', 'no-cache')
             self.end_headers()
             state['open'] += 1
+            if bus is not None:
+                q = bus.subscribe()
+                try:
+                    snap = bus.latest
+                    if snap is not None:
+                        ev, js = snap
+                        self.wfile.write(f'event: {ev}\ndata: {js}\n\n'.encode('utf-8'))
+                        self.wfile.flush()
+                    while True:
+                        try:
+                            ev, js = q.get(timeout=1.0)
+                            self.wfile.write(f'event: {ev}\ndata: {js}\n\n'.encode('utf-8'))
+                        except queue.Empty:
+                            self.wfile.write(b':\n\n')
+                        self.wfile.flush()
+                except OSError:
+                    pass
+                finally:
+                    bus.unsubscribe(q)
+                    state['open'] -= 1
+                    state['left'] = time.time() + stay
+                    self.close_connection = True
+                return
             stamp = lambda: watch.stat().st_mtime_ns if watch and watch.exists() else 0
             seen = stamp()
             try:
@@ -143,10 +222,33 @@ def given(what):
     return Path(sys.argv[1]).resolve()
 
 
+def _load_saved_sheet(arg_path, song_path):
+    """读取传入或同目录下的 歌.谱.json（如存在且指向同一首歌），用于即时展示已算好的歌词/风格/情绪/编曲表。"""
+    candidates = []
+    if arg_path.suffix.lower() == '.json':
+        candidates.append(arg_path)
+    sibling = song_path.with_name(f'{song_path.stem}.谱.json')
+    if sibling.is_file() and sibling not in candidates:
+        candidates.append(sibling)
+    for cand in candidates:
+        try:
+            data = ting.load(cand)
+            if isinstance(data, dict) and data.get('小节'):
+                return data
+        except (OSError, ValueError, SystemExit):
+            pass
+    return None
+
+
 def main():
-    src = given('歌')
-    if src.suffix == '.json':
-        src = Path(ting.load(src)['歌'])
+    arg_src = given('歌')
+    if arg_src.suffix.lower() == '.json':
+        loaded = ting.load(arg_src)
+        raw_song = Path(loaded['歌'])
+        src = (raw_song if raw_song.is_absolute() else (arg_src.parent / raw_song)).resolve()
+    else:
+        src = arg_src
+    saved_sheet = _load_saved_sheet(arg_src, src)
 
     song_id = hashlib.sha256(src.read_bytes()).hexdigest()[:24]
 
@@ -210,6 +312,8 @@ def main():
             print('拆层：' + got['错'])
         return [{k: x[k] for k in ('名', '属于', '响')} for x in got] if isinstance(got, list) else got
     split_hits = {'k': None, 'v': None}
+    band_cache = {'k': None, 'v': None}
+    band_lock = threading.Lock()
     def get_hits():
         got = ting.layers(src, False)
         if not isinstance(got, list) or not got:
@@ -233,11 +337,129 @@ def main():
                 old.unlink(missing_ok=True)
         split_hits['k'], split_hits['v'] = key_id, res
         return res
+    def get_parts():
+        if saved_sheet and (saved_sheet.get('风格') or saved_sheet.get('情绪') or any('段' in b for b in saved_sheet.get('小节', []))):
+            sec_list = []
+            bars_s = saved_sheet.get('小节', [])
+            for idx, b in enumerate(bars_s):
+                if b.get('段'):
+                    if sec_list:
+                        sec_list[-1]['止'] = b['起']
+                    sec_list.append({'名': b['段'], '起': b['起'], '止': bars_s[-1]['止']})
+            if sec_list:
+                sec_list[-1]['止'] = bars_s[-1]['止']
+            return {
+                '段': sec_list,
+                '风格': saved_sheet.get('风格', []),
+                **({'情绪': saved_sheet['情绪']} if '情绪' in saved_sheet else {}),
+                **({'跳过': True, '原因': saved_sheet.get('段落模型跳过', '')} if saved_sheet.get('商业安全') else {}),
+            }
+        return ting.sections(src)
+    def get_lyrics():
+        if saved_sheet and isinstance(saved_sheet.get('歌词'), list):
+            return {'歌词': saved_sheet['歌词'], '来源': '谱'}
+        words = ting.lyrics(src)
+        if isinstance(words, dict) and '句' in words:
+            bars = heard()[0]['小节']
+            items = [{'位置': ting.where(bars, a), '秒': a, '止': b, '词': t} for a, b, t in words['句']]
+            return {'歌词': items, '语言': words.get('语言', '')}
+        return {'歌词': [], '错': words.get('错', '') if isinstance(words, dict) else '无法识别歌词'}
+    def get_arrangement():
+        if saved_sheet and isinstance(saved_sheet.get('编曲表'), dict):
+            return {'编曲表': saved_sheet['编曲表']}
+        got = ting.layers(src, False)
+        if not isinstance(got, list) or not got:
+            return {'编曲表': None}
+        key_id = tuple((x['名'], x['文件']) for x in got)
+        with band_lock:
+            if band_cache['k'] == key_id:
+                return {'编曲表': band_cache['v']}
+            sig = hashlib.sha256('|'.join(f'{a}:{b}' for a, b in key_id).encode()).hexdigest()[:12]
+            cache_dir = HEARD / 'band'
+            cache_file = cache_dir / f'{song_id}-{sig}.json'
+            try:
+                res = json.loads(cache_file.read_text(encoding='utf-8'))
+                os.utime(cache_file)
+            except (OSError, ValueError):
+                bars_copy = json.loads(json.dumps(heard()[0]['小节'], ensure_ascii=False))
+                ting.by_layer(bars_copy, got)
+                rows, table = ting.band_map(bars_copy, got, heard()[0]['每小节拍'])
+                sec_info = parts()
+                if isinstance(sec_info, dict) and sec_info.get('段'):
+                    near = lambda t: min(bars_copy, key=lambda b: abs(b['起'] - t))['号']
+                    for p in sec_info['段']:
+                        bars_copy[near(p['起']) - 1]['段'] = p['名']
+                res = {'行': rows, '每小节': table, '段': ting.sections_of(bars_copy, table)}
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                tmp = cache_file.with_suffix(f'.{os.getpid()}')
+                tmp.write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8'); os.replace(tmp, cache_file)
+                for old in sorted(cache_dir.glob('*.json'), key=lambda p: -p.stat().st_mtime)[100:]:
+                    old.unlink(missing_ok=True)
+            band_cache['k'], band_cache['v'] = key_id, res
+            return {'编曲表': res}
+    def make_template(body, q):
+        sheet_now = json.loads(json.dumps(heard()[0], ensure_ascii=False))
+        marks_list = ting.marks(src)[1]
+        bars_copy = sheet_now.get('小节') or []
+        if bars_copy and marks_list:
+            unit = float(bars_copy[0]['止'] - bars_copy[0]['起'])
+            near = lambda t: min(bars_copy, key=lambda b: abs(b['起'] - t))['号']
+            for t, z in marks_list:
+                i = near(t)
+                j = near(z) - 1 if z is not None and z < bars_copy[-1]['止'] - .5 * unit else bars_copy[-1]['号'] if z is not None else None
+                for b in bars_copy[i - 1:j or i]:
+                    b['高潮'] = True
+        p_data = parts.got if parts.got is not None else get_parts()
+        req = {}
+        if body:
+            try:
+                req = json.loads(body)
+            except ValueError:
+                req = {}
+        out_dir = req.get('目录') if isinstance(req, dict) and req.get('目录') else None
+        score_path, score_data = ting.generate_arrangement_template(src, sheet_now, parts_data=p_data, out_dir=out_dir, register=True)
+        return {
+            '好': True,
+            '路径': str(score_path),
+            '目录': score_path.parent.name,
+            '速度': score_data['速度'],
+            '每小节拍': score_data['每小节拍'],
+            '小节数': sum(s['小节'] for s in score_data['段落']),
+            '层数': len(score_data['层']),
+        }
+    def open_arrangement(body, q):
+        req = json.loads(body) if body else {}
+        target = Path(str(req.get('路径', ''))).resolve()
+        if not target.is_file():
+            return {'好': False, '说': f'找不到编曲文件：{target}'}
+        exe = ting._repo_root() / '程序/JsonSound.exe'
+        if not exe.is_file():
+            return {'好': False, '说': f'未找到 JsonSound.exe，请手动打开：{target}'}
+        flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        subprocess.Popen([str(exe), str(target)], creationflags=flags)
+        return {'好': True, '路径': str(target)}
+    def state_payload(body, q):
+        base_sheet = heard()[0]
+        extra = {}
+        if saved_sheet:
+            for k in ('歌词', '风格', '情绪', '编曲表'):
+                if k in saved_sheet:
+                    extra[k] = saved_sheet[k]
+        return {**base_sheet, **extra, '高潮': ting.marks(src)[1], '商业安全': ting.is_commercial_safe()}
     splitting = Once(lambda: split(True))   # 连按两下也只拆一次
-    heard, wav, parts = Once(analyse), Once(cached_wav), Once(lambda: ting.sections(src))
-    threading.Thread(target=lambda: (heard(), parts()), daemon=True).start()
+    heard, wav, parts = Once(analyse), Once(cached_wav), Once(get_parts)
+    lyrics_once = Once(get_lyrics)
+    def bg_analyse():
+        heard()
+        time.sleep(1.5)   # 先让首屏与音频播放完全稳定，再在后台低优先级跑段落模型
+        parts()
+        lyrics_once()
+    threading.Thread(target=bg_analyse, daemon=True).start()
     threading.Thread(target=wav, daemon=True).start()
-    base, state = serve({'GET /state': lambda b, q: {**heard()[0], '高潮': ting.marks(src)[1]}, 'PUT /marks': mark, 'GET /sections': lambda b, q: parts(), 'GET /data': lambda b, q: ('application/octet-stream', heard()[1]), 'GET /song': lambda b, q: wav(),
+    base, state = serve({'GET /state': state_payload, 'PUT /marks': mark, 'GET /sections': lambda b, q: parts(),
+                         'GET /lyrics': lambda b, q: lyrics_once(), 'GET /arrangement': lambda b, q: get_arrangement(),
+                         'POST /template': make_template, 'POST /open_arrangement': open_arrangement,
+                         'GET /data': lambda b, q: ('application/octet-stream', heard()[1]), 'GET /song': lambda b, q: wav(),
                          'GET /layers': lambda b, q: split(False), 'POST /layers': lambda b, q: splitting(), 'GET /layer': lambda b, q: Path(ting.layers(src)[int(q['n'])]['文件']),
                          'GET /hits': lambda b, q: get_hits()}, {'/': HERE / '页面'})
     stay_open(f'{base}/听音.html?k={KEY}', state)

@@ -13,7 +13,22 @@ import soxr
 from scipy.signal import butter, sosfilt, fftconvolve, resample_poly, lfilter
 
 SR = 48000
-LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '环境', '配乐', '音色')
+
+
+def _resolve_sound_lib():
+    for key in ('JSONSOUND_SOUND_LIB',):
+        val = os.environ.get(key)
+        if val:
+            return os.path.abspath(val)
+    env_dir = os.environ.get('JSONSOUND_ENV_DIR')
+    if env_dir:
+        return os.path.join(os.path.abspath(env_dir), '配乐', '音色')
+    root = os.environ.get('JSONSOUND_ROOT')
+    base = os.path.abspath(root) if root else os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    return os.path.join(base, '环境', '配乐', '音色')
+
+
+LIB = _resolve_sound_lib()
 rng = np.random.default_rng(552)
 
 

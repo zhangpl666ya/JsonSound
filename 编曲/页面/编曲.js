@@ -1,4 +1,13 @@
-import { card, onLeave, showError } from '/共用/程序.js';
+import { busy, card, onLeave, showError, timeSig } from '/共用/程序.js';
+import {
+  BASE_SOLO_BUS_CALIBRATION,
+  computePartGain,
+  computeSoloBusCompensation,
+  computeStemClockTime,
+  decodeStemsWithConcurrency,
+  scheduleStemsPlayback,
+  stopStemsPlayback,
+} from './混音引擎.js';
 const $ = id => document.getElementById(id), key = new URLSearchParams(location.search).get('k'), api = p => `/${p}${p.includes('?') ? '' : '?'}k=${key}`;
 const INK = '#111827', INK2 = '#374151', INK3 = '#5b6570', RED = '#dc2626', BLUE = '#2563eb', AMBER = '#b45309', TEAL = '#0d9488', LINE = '#e5e8ec';
 const ICON = {
@@ -33,7 +42,7 @@ const ROW_H = 68;
 let followOn = true;
 const setFollow = on => { followOn = !!on; $('follow')?.setAttribute('aria-checked', String(followOn)); };
 $('follow').onclick = () => setFollow(!followOn);
-let V = null, R = null, ver = { 谱: -1, 出: -1 }, carded = false;
+let V = null, R = null, instCatalog = [], ver = { 谱: -1, 出: -1 }, carded = false;
 let src = { kind: 'full' };         // full（成品/实时分轨）| step(2..4) | loop(第1步某项)
 let pps = 0, viewStart = 0, userZoomed = false; // 横向缩放（像素/秒）与视口左边界（秒）
 let loopRange = null;               // { a, z, label } 段落或 A-B 局部循环
@@ -64,19 +73,39 @@ function where(t) {
   return [Math.min(b + 1, Math.max(1, barsAll())), Math.min(k + 1, V.每小节拍)];
 }
 
-// ── 音频引擎：Step 5 用流式 MediaElement + Web Audio（0 内存爆掉，支持 8 分钟 18 轨瞬时独奏/静音/推子/dB 电平）──
+// ── 音频引擎：Step 5 用 Web Audio AudioBufferSourceNode 共享采样钟 0ms 精确同步 + 独奏总线轻量响度补偿 ──
 const au = new Audio(); au.preload = 'auto';
 const video = $('video');
-let actx = null, masterGain = null, reverbNode = null, reverbSec = -1, stemCacheVer = -1;
-const stemPool = new Map();         // partName -> { part, layer, el, srcNode, gain, sendGain, analyser, data }
-let playing = false, useStems = false, pausedAt = 0, stemLeader = null;
+let actx = null, masterGain = null, safetyLimiter = null, soloBusGain = null;
+let reverbIn = null, reverbNode = null, revGain = null, reverbSec = -1, stemCacheVer = -1;
+const stemPool = new Map();         // partName -> { part, layer, url, buffer, rms, srcNode, gain, sendGain, analyser, data }
+const stemBuffers = new Map();      // partName -> { ver, url, buffer, rms }
+const stemInFlight = new Map();
+let playing = false, useStems = false, pausedAt = 0;
+let playSessionId = 0, stemStartCtxTime = 0, stemStartOffset = 0;
 
 function ensureCtx() {
   if (!actx) {
     actx = new AudioContext();
+    soloBusGain = actx.createGain();
+    soloBusGain.gain.value = BASE_SOLO_BUS_CALIBRATION;
+    safetyLimiter = actx.createDynamicsCompressor();
+    safetyLimiter.threshold.value = -2;
+    safetyLimiter.knee.value = 3;
+    safetyLimiter.ratio.value = 12;
+    safetyLimiter.attack.value = 0.002;
+    safetyLimiter.release.value = 0.08;
     masterGain = actx.createGain();
     masterGain.gain.value = 0.9;
+    soloBusGain.connect(safetyLimiter);
+    safetyLimiter.connect(masterGain);
     masterGain.connect(actx.destination);
+
+    reverbIn = actx.createGain();
+    reverbIn.gain.value = 1;
+    revGain = actx.createGain();
+    revGain.gain.value = 0.85;
+    revGain.connect(soloBusGain);
   }
   const sec = R?.混响秒 ?? 0.35;
   if (!reverbNode || Math.abs(sec - reverbSec) > 0.05) {
@@ -87,63 +116,99 @@ function ensureCtx() {
       const d = ir.getChannelData(ch);
       for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6) * 0.45;
     }
-    reverbNode = actx.createConvolver();
-    reverbNode.buffer = ir;
-    const revGain = actx.createGain();
-    revGain.gain.value = 0.85;
-    reverbNode.connect(revGain).connect(actx.destination);
+    const nextRev = actx.createConvolver();
+    nextRev.buffer = ir;
+    if (reverbNode) {
+      try { reverbIn.disconnect(reverbNode); reverbNode.disconnect(); } catch { }
+    }
+    reverbNode = nextRev;
+    reverbIn.connect(reverbNode);
+    reverbNode.connect(revGain);
   }
   return actx;
 }
 
-function clearStems() {
+function clearStems(clearDecoded = false) {
+  stopStemsPlayback(stemPool.values());
   for (const n of stemPool.values()) {
-    try { n.el.pause(); n.el.removeAttribute('src'); n.el.load(); n.srcNode.disconnect(); n.gain.disconnect(); n.sendGain.disconnect(); n.analyser.disconnect(); } catch { }
+    try { n.gain.disconnect(); n.sendGain.disconnect(); n.analyser.disconnect(); } catch { }
   }
   stemPool.clear();
-  stemLeader = null;
+  if (clearDecoded) {
+    stemBuffers.clear();
+    stemInFlight.clear();
+  }
 }
 
 function ensureStemPool() {
   const list = allParts().filter(p => p.有 && R?.听?.[p.名]);
   if (!list.length) return false;
   if (stemCacheVer === ver.出 && stemPool.size) return true;
-  clearStems();
+  clearStems(stemCacheVer !== ver.出);
   const ctx = ensureCtx();
   for (const p of list) {
-    const u = `/出/${R.听[p.名].split('/').map(encodeURIComponent).join('/')}?v=${ver.出}`;
-    const el = new Audio();
-    el.preload = 'auto';
-    el.src = u;
-    const srcNode = ctx.createMediaElementSource(el);
+    const url = `/出/${R.听[p.名].split('/').map(encodeURIComponent).join('/')}?v=${ver.出}`;
     const gain = ctx.createGain(), sendGain = ctx.createGain(), analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
-    srcNode.connect(gain); gain.connect(analyser); analyser.connect(masterGain);
-    srcNode.connect(sendGain); sendGain.connect(reverbNode);
-    stemPool.set(p.名, { part: p, layer: p.层, el, srcNode, gain, sendGain, analyser, data: new Float32Array(analyser.fftSize) });
+    gain.connect(analyser); analyser.connect(soloBusGain);
+    sendGain.connect(reverbIn);
+    const cached = stemBuffers.get(p.名);
+    const hasCached = cached && cached.ver === ver.出 && cached.url === url;
+    stemPool.set(p.名, {
+      part: p, layer: p.层, url,
+      buffer: hasCached ? cached.buffer : null,
+      rms: hasCached ? cached.rms : 0,
+      srcNode: null,
+      gain, sendGain, analyser, data: new Float32Array(analyser.fftSize),
+    });
   }
   stemCacheVer = ver.出;
-  stemLeader = stemPool.values().next().value ?? null;
   applyLiveGains();
   return stemPool.size > 0;
 }
 
-function partGain(part) {
-  const L = part.层;
-  if (partPick.size && !partPick.has(part.名)) return 0;
-  if (soloed.size && !soloed.has(L)) return 0;
-  if (muted.has(L)) return 0;
-  const cur = liveDb[L] ?? savedDb[L] ?? 0, base = savedDb[L] ?? 0;
-  return Math.pow(10, (cur - base) / 20);
+async function ensureDecodedStems(ctx, sessionId) {
+  const items = [...stemPool.values()].map(entry => ({
+    key: entry.part.名,
+    url: entry.url,
+    onDecoded: cached => {
+      entry.buffer = cached.buffer;
+      entry.rms = cached.rms;
+    },
+  }));
+  await decodeStemsWithConcurrency({
+    items,
+    cache: stemBuffers,
+    cacheVer: ver.出,
+    inFlight: stemInFlight,
+    fetchBuffer: async url => {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`加载分轨失败（${r.status}）`);
+      return r.arrayBuffer();
+    },
+    decodeAudioData: ab => ctx.decodeAudioData(ab),
+    concurrency: 4,
+    shouldAbort: () => playSessionId !== sessionId,
+  });
 }
 
 function applyLiveGains() {
   if (!actx) return;
   const now = actx.currentTime;
+  const state = { soloed, muted, partPick, liveDb, savedDb };
+  const gainsMap = new Map();
+  const partsMeta = [];
   for (const n of stemPool.values()) {
-    const g = partGain(n.part);
+    const g = computePartGain(n.part, state);
+    gainsMap.set(n.part.名, g);
+    partsMeta.push({ 名: n.part.名, rms: n.rms ?? 0 });
     n.gain.gain.setTargetAtTime(g, now, 0.012);
     n.sendGain.gain.setTargetAtTime(g * (n.part.送 ?? 0), now, 0.012);
+  }
+  if (soloBusGain) {
+    const isSoloActive = soloed.size > 0 || partPick.size > 0;
+    const comp = computeSoloBusCompensation(partsMeta, gainsMap, isSoloActive);
+    soloBusGain.gain.setTargetAtTime(comp, now, 0.025);
   }
 }
 
@@ -171,15 +236,17 @@ function ensureLiveMode() {
 
 function curTime() {
   if (!playing) return pausedAt;
-  if (useStems && stemLeader) return Math.min(total(), stemLeader.el.currentTime || 0);
+  if (useStems && actx) return computeStemClockTime(actx.currentTime, stemStartCtxTime, stemStartOffset, total());
   return au.currentTime || 0;
 }
 
 function stopAudio(keepPos = true) {
+  playSessionId++;
   if (keepPos && playing) pausedAt = curTime();
-  for (const n of stemPool.values()) { try { n.el.pause(); } catch { } }
+  stopStemsPlayback(stemPool.values());
   au.pause(); video.pause();
   playing = false;
+  useStems = false;
   $('play').innerHTML = ICON.play;
   clearMeters();
   drawAll();
@@ -188,6 +255,7 @@ function stopAudio(keepPos = true) {
 async function startAudio(fromSec = pausedAt) {
   if (!R) return say('还没出声，等一下');
   stopAudio(false);
+  const mySession = ++playSessionId;
   const startAt = Math.max(0, Math.min(total() - 0.05, fromSec));
   pausedAt = startAt;
   // 只有开启独奏/静音/单听鼓件/拖动推子时才启动多轨分轨池；平时直接播预加载好的母带成品，点击即响（<15ms）
@@ -196,26 +264,24 @@ async function startAudio(fromSec = pausedAt) {
     try {
       const ctx = ensureCtx();
       await ctx.resume();
+      if (playSessionId !== mySession) return;
+      await ensureDecodedStems(ctx, mySession);
+      if (playSessionId !== mySession) return;
       applyLiveGains();
-      const nodes = [...stemPool.values()];
-      await Promise.all(nodes.map(n => n.el.readyState >= 1 ? Promise.resolve() : new Promise(res => {
-        let settled = false;
-        const done = () => { if (settled) return; settled = true; clearTimeout(tm); n.el.removeEventListener('loadedmetadata', done); n.el.removeEventListener('error', done); res(); };
-        const tm = setTimeout(done, 700);
-        n.el.addEventListener('loadedmetadata', done, { once: true });
-        n.el.addEventListener('error', done, { once: true });
-      })));
-      for (const n of nodes) {
-        try { n.el.currentTime = Math.min(startAt, Math.max(0, (Number.isFinite(n.el.duration) ? n.el.duration : total()) - 0.05)); } catch { }
-      }
-      await Promise.all(nodes.map(n => n.el.play().catch(() => { })));
+      const sched = scheduleStemsPlayback({ ctx, entries: stemPool.values(), startAt, leadSec: 0.015 });
+      stemStartCtxTime = sched.startCtxTime;
+      stemStartOffset = sched.startOffset;
       useStems = true; playing = true;
       $('play').innerHTML = ICON.stop;
       if (V.画面) { video.currentTime = startAt; video.play().catch(() => { }); }
       tick();
       return;
-    } catch (e) { say(`分轨启动失败，切回成品文件：${e.message}`); }
+    } catch (e) {
+      if (playSessionId !== mySession) return;
+      say(`分轨启动失败，切回成品文件：${e.message}`);
+    }
   }
+  if (playSessionId !== mySession) return;
   // 成品母带（预加载即播）或 Step 1–4
   const p = src.kind === 'loop' ? src.path : src.kind === 'step' ? R?.步?.[src.n] : masterPath();
   if (!p) return say('这一步还没出声');
@@ -226,6 +292,7 @@ async function startAudio(fromSec = pausedAt) {
     const dur = Number.isFinite(au.duration) ? au.duration : total();
     au.currentTime = src.kind === 'loop' ? 0 : Math.min(startAt, Math.max(0, dur - 0.05));
     await au.play();
+    if (playSessionId !== mySession) { au.pause(); return; }
     playing = true; $('play').innerHTML = ICON.stop;
     if (V.画面 && onSong()) { video.currentTime = au.currentTime; video.play().catch(() => { }); }
     tick();
@@ -239,18 +306,16 @@ function seek(t, autoStart = false) {
   pausedAt = clamped;
   if (V.画面 && onSong()) { try { video.currentTime = clamped; } catch { } }
   if (playing) {
-    if (useStems && stemPool.size) {
-      for (const n of stemPool.values()) { try { n.el.currentTime = clamped; } catch { } }
-    } else if (src.kind !== 'loop') {
-      try { au.currentTime = clamped; } catch { }
-    } else {
+    if (useStems || src.kind === 'loop') {
       startAudio(clamped);
       return;
     }
+    try { au.currentTime = clamped; } catch { }
     ensureVisible(clamped); drawAll();
   } else if (autoStart) {
     startAudio(clamped);
   } else {
+    playSessionId++;
     ensureVisible(clamped); drawAll();
   }
 }
@@ -302,12 +367,6 @@ function updateMeters() {
 function tick() {
   if (!playing) return;
   const t = curTime();
-  // 多流式轨道防漂移同步
-  if (useStems && stemLeader) {
-    for (const n of stemPool.values()) {
-      if (n !== stemLeader && !n.el.paused && Math.abs(n.el.currentTime - t) > 0.05) n.el.currentTime = t;
-    }
-  }
   if (onSong() && loopRange && t >= loopRange.z - 0.03) {
     startAudio(loopRange.a);
     return;
@@ -354,6 +413,8 @@ $('resetMix').onclick = () => {
 // ── 数据刷新 ──
 function updateFactsDisplay() {
   if (!V) return;
+  const bpmInp = $('bpmInput');
+  if (bpmInp && document.activeElement !== bpmInp) bpmInp.value = String(V.速度);
   const bars = V.段.reduce((a, x) => a + x.小节, 0);
   const actualSec =
     (Number.isFinite(au.duration) && au.duration > 0.2 ? au.duration : null) ??
@@ -363,13 +424,14 @@ function updateFactsDisplay() {
   const durLabel = actualSec >= 60
     ? `${Math.floor(actualSec / 60)}:${String(Math.round(actualSec % 60)).padStart(2, '0')}`
     : `${actualSec.toFixed(1)} 秒`;
-  $('facts').textContent = `${Math.round(V.速度)} BPM · ${V.每小节拍}/4 · ` + (bars ? `${V.段.length} 段 ${bars} 小节 · ${durLabel}` : `循环 ${V.循环.小节} 小节 · ${durLabel}`);
+  $('facts').textContent = `· ${timeSig(V.每小节拍, V)} · ` + (bars ? `${V.段.length} 段 ${bars} 小节 · ${durLabel}` : `循环 ${V.循环.小节} 小节 · ${durLabel}`);
 }
 au.addEventListener('loadedmetadata', () => updateFactsDisplay());
 
 async function refresh() {
   const s = await (await fetch(api('state'))).json();
   if (s.结果) R = s.结果;
+  if (Array.isArray(s.音色库)) instCatalog = s.音色库;
   showState(s);
   const outChanged = s.出版 !== ver.出;
   ver = { 谱: s.谱版, 出: s.出版 };
@@ -392,7 +454,7 @@ async function refresh() {
   }
   buildNames(); buildSteps(); buildNotes(); layout();
   if (outChanged) {
-    stemCacheVer = -1; clearStems();
+    stemCacheVer = -1; clearStems(true);
     preloadMaster();
     if (playing) startAudio(curTime());
   } else if (!au.dataset.u) {
@@ -401,18 +463,93 @@ async function refresh() {
   if (R && !carded) { carded = true; card(`${V.层.length} 层 · ${bars} 小节`, $('map')); }
 }
 
+let isBusy = false, sseCancelledState = false;
+function syncBusy(on) {
+  const next = !!on;
+  if (next === isBusy) return;
+  isBusy = next;
+  busy(isBusy);
+}
 $('genStems').onclick = async () => {
-  try { await send('again', 'POST'); say('正在重新出声并生成分轨文件，完成后即可独奏/静音和显示实时电平…'); }
-  catch (e) { say(e.message); }
+  try {
+    sseCancelledState = false;
+    syncBusy(true);
+    await send('again', 'POST');
+    $('genStems').hidden = true;
+    say('正在重新出声并生成分轨文件，完成后即可独奏/静音和显示实时电平…');
+  } catch (e) {
+    syncBusy(false);
+    say(e.message);
+  }
+};
+$('cancelRender').onclick = async () => {
+  $('cancelRender').hidden = true;
+  syncBusy(false);
+  sseCancelledState = true;
+  $('state').className = 'quiet';
+  $('state').textContent = '已取消重渲';
+  try {
+    await send('cancel', 'POST');
+  } catch (e) {
+    say(e.message);
+  }
 };
 function showState(s) {
+  const p = s.进度;
+  const busyNow = !!(s.正在 || p?.busy);
+  syncBusy(busyNow);
   const st = $('state');
-  $('genStems').hidden = !R?.缺分轨 || !!s.正在;
-  if (s.错) { st.className = 'bad'; st.textContent = `出声出错：${s.错}`; }
-  else if (s.正在) { st.className = 'busy'; st.textContent = '后台重出中…（旧音频可继续听）'; }
-  else if (R?.缺分轨) { st.className = 'bad'; st.textContent = '缺分轨文件（独奏/静音需先点「生成分轨」）'; }
-  else { st.className = 'quiet'; st.textContent = R ? `已出声 ${new Date(R.做于 * 1000).toLocaleTimeString().slice(0, -3)}` : ''; }
+  const cancelBtn = $('cancelRender');
+  if (cancelBtn) cancelBtn.hidden = !busyNow;
+  $('genStems').hidden = !R?.缺分轨 || busyNow;
+  if (busyNow) {
+    sseCancelledState = false;
+    st.className = 'busy';
+    st.textContent = p?.label ? `重渲中 ${p.label}…` : '后台重出中…（旧音频可继续听）';
+  } else if (s.错) {
+    sseCancelledState = false;
+    st.className = 'bad';
+    st.textContent = `出声出错：${s.错}`;
+  } else if (p?.cancelled || sseCancelledState) {
+    st.className = 'quiet';
+    st.textContent = '已取消重渲';
+  } else if (R?.缺分轨) {
+    st.className = 'bad';
+    st.textContent = '缺分轨文件（独奏/静音需先点「生成分轨」）';
+  } else {
+    st.className = 'quiet';
+    st.textContent = R ? `已出声 ${new Date(R.做于 * 1000).toLocaleTimeString().slice(0, -3)}` : '';
+  }
 }
+aliveEs.addEventListener('progress', async e => {
+  let p;
+  try { p = JSON.parse(e.data); } catch { return; }
+  const st = $('state'), cancelBtn = $('cancelRender');
+  if (p.busy) {
+    sseCancelledState = false;
+    if (cancelBtn) cancelBtn.hidden = false;
+    $('genStems').hidden = true;
+    syncBusy(true);
+    st.className = 'busy';
+    st.textContent = `重渲中 ${p.label || ''}…`;
+  } else {
+    if (cancelBtn) cancelBtn.hidden = true;
+    syncBusy(false);
+    if (p.cancelled) {
+      sseCancelledState = true;
+      st.className = 'quiet';
+      st.textContent = '已取消重渲';
+      $('genStems').hidden = !R?.缺分轨;
+    } else if (p.done) {
+      sseCancelledState = false;
+      if (p.err) {
+        st.className = 'bad';
+        st.textContent = `出声出错：${p.err}`;
+      }
+      await refresh();
+    }
+  }
+});
 const pollTimer = setInterval(async () => {
   try {
     const s = await (await fetch(api('status'))).json();
@@ -425,10 +562,10 @@ onLeave(() => {
   clearInterval(pollTimer);
   try { aliveEs.close(); } catch { }
   stopAudio(false);
-  clearStems();
+  clearStems(true);
   try { au.removeAttribute('src'); au.load(); } catch { }
   try { video.pause(); video.removeAttribute('src'); video.load(); } catch { }
-  if (actx) { try { actx.close(); } catch { } actx = null; }
+  if (actx) { try { actx.close(); } catch { } actx = null; masterGain = null; safetyLimiter = null; soloBusGain = null; reverbIn = null; reverbNode = null; revGain = null; }
 });
 
 // ── 顶部步骤栏 ──
@@ -512,6 +649,47 @@ function markPlaying() {
   }
 }
 
+function openDrumInstPopover(anchorBtn, L) {
+  const pop = $('drumInstPop');
+  if (!pop) return;
+  const drumOpts = instCatalog.filter(x => x.类 === '鼓');
+  const head = el('div', 'pop-head');
+  head.append(el('span', '', `${L.名} · 鼓件音色`));
+  const closeBtn = el('button', '', '×');
+  closeBtn.onclick = () => { pop.hidden = true; };
+  head.append(closeBtn);
+  const items = [head];
+  for (const [lane, curInst] of Object.entries(L.乐器表 || {})) {
+    const row = el('div', 'pop-row');
+    row.append(el('span', '', lane));
+    const sel = el('select');
+    for (const opt of drumOpts) {
+      const o = el('option', '', opt.名);
+      o.value = opt.名;
+      o.title = opt.说;
+      sel.append(o);
+    }
+    sel.value = curInst;
+    sel.onchange = async () => {
+      try {
+        await send('instrument', 'PUT', { 层: L.名, 道: lane, 乐器: sel.value });
+        say(`已将「${L.名}·${lane}」改为 ${sel.value}，后台重渲中…`);
+        await refresh();
+      } catch (e) {
+        sel.value = curInst;
+        say(e.message);
+      }
+    };
+    row.append(sel);
+    items.push(row);
+  }
+  pop.replaceChildren(...items);
+  const r = anchorBtn.getBoundingClientRect();
+  pop.hidden = false;
+  pop.style.left = `${Math.min(window.innerWidth - 250, Math.max(8, r.left))}px`;
+  pop.style.top = `${Math.min(window.innerHeight - 220, r.bottom + 6)}px`;
+}
+
 // ── 左侧轨道头 ──
 function buildNames() {
   const box = $('names'); box.replaceChildren();
@@ -523,12 +701,44 @@ function buildNames() {
     const top = el('div', 'topLine');
     const nm = el('span', 'nm', L.名); nm.title = L.说;
     const ps = partsOf(L.名);
-    // 鼓轨下方已有可点鼓件芯片时，顶部保持层名醒目，避免超长乐器串把“鼓”字挤掉
-    const subText = ps.length > 1
-      ? (L.fx ? `${ps.length} 处音效` : `${ps.length} 件打击乐`)
-      : [L.乐器, L.主旋律 && '主旋律', L.贝斯 && '贝斯'].filter(Boolean).join(' · ');
-    const sub = el('span', 'sub', subText); sub.title = L.说;
-    top.append(nm, sub);
+    top.append(nm);
+    if (!L.fx && !L.道 && instCatalog.some(x => x.类 === L.类)) {
+      const sel = el('select', 'inst-pick');
+      sel.title = `${L.说}（可直接切换音色）`;
+      sel.setAttribute('aria-label', `${L.名} 音色`);
+      for (const item of instCatalog.filter(x => x.类 === L.类)) {
+        const o = el('option', '', item.名);
+        o.value = item.名;
+        o.title = item.说;
+        sel.append(o);
+      }
+      sel.value = L.乐器;
+      sel.onchange = async () => {
+        const prev = L.乐器;
+        try {
+          await send('instrument', 'PUT', { 层: L.名, 乐器: sel.value });
+          say(`已将「${L.名}」音色切换为 ${sel.value}，后台重渲中…`);
+          await refresh();
+        } catch (e) {
+          sel.value = prev;
+          say(e.message);
+        }
+      };
+      top.append(sel);
+    } else {
+      const subText = ps.length > 1
+        ? (L.fx ? `${ps.length} 处音效` : `${ps.length} 件打击乐`)
+        : [L.乐器, L.主旋律 && '主旋律', L.贝斯 && '贝斯'].filter(Boolean).join(' · ');
+      const sub = el('span', 'sub', subText); sub.title = L.说;
+      top.append(sub);
+      if (L.道 && L.乐器表 && instCatalog.some(x => x.类 === '鼓')) {
+        const ib = el('button', 'inst-btn', '音色');
+        ib.type = 'button';
+        ib.title = '切换鼓层各声部的音色';
+        ib.onclick = ev => { ev.stopPropagation(); openDrumInstPopover(ib, L); };
+        top.append(ib);
+      }
+    }
     who.append(top);
     if (ps.length > 1) {
       const chips = el('div', 'chips');
@@ -1077,9 +1287,19 @@ ovCv.onpointerdown = e => {
   }
   ovCv.onpointerup = ovCv.onpointercancel = () => { ovCv.onpointermove = ovCv.onpointerup = ovCv.onpointercancel = null; };
 };
+const wheelDelta = e => (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY);
 ovCv.onmousemove = e => {
   if (e.buttons || !V) return;
   ovCv.style.cursor = e.altKey ? 'grab' : 'ew-resize';
+};
+ovCv.onwheel = e => {
+  if (e.shiftKey) {
+    e.preventDefault();
+    panView(viewStart + wheelDelta(e) / pps);
+  } else if (e.ctrlKey) {
+    e.preventDefault();
+    zoomBy(Math.exp(-e.deltaY / 500), e.clientX - ovCv.getBoundingClientRect().left);
+  }
 };
 
 // ── 标尺交互：全域按住左右拖动＝实时丝滑拖播放线；双击段落名＝循环该段 ──
@@ -1109,7 +1329,14 @@ ruCv.onmousemove = e => {
   drawRuler();
 };
 ruCv.onmouseleave = () => { scrubGhostT = null; drawRuler(); };
-ruCv.onwheel = e => { e.preventDefault(); zoomBy(Math.exp(-e.deltaY / 500), e.clientX - ruCv.getBoundingClientRect().left); };
+ruCv.onwheel = e => {
+  e.preventDefault();
+  if (e.shiftKey) {
+    panView(viewStart + wheelDelta(e) / pps);
+  } else {
+    zoomBy(Math.exp(-e.deltaY / 500), e.clientX - ruCv.getBoundingClientRect().left);
+  }
+};
 
 // ── 主画布交互：Ctrl+滚轮缩放、Shift+滚轮横移、普通滚轮上下滚轨、点角标开关、点格子挪线、双击放大镜 ──
 function cellAt(e) {
@@ -1129,7 +1356,7 @@ mpCv.onwheel = e => {
     zoomBy(Math.exp(-e.deltaY / 500), e.clientX - mpCv.getBoundingClientRect().left);
   } else if (e.shiftKey) {
     e.preventDefault();
-    panView(viewStart + e.deltaY / pps);
+    panView(viewStart + wheelDelta(e) / pps);
   }
   // 普通滚轮：不拦截，交给 #mapWrap 自然上下滚动轨道
 };
@@ -1244,10 +1471,62 @@ $('zOut').onclick = () => zoomBy(1 / 1.45);
 $('zFit').onclick = () => { userZoomed = false; pps = minPps(); viewStart = 0; drawAll(); };
 $('play').innerHTML = ICON.play;
 $('play').onclick = () => playing ? stopAudio(true) : startAudio(pausedAt);
+$('bpmInput').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('bpmInput').blur(); } };
+$('bpmInput').onchange = async () => {
+  if (!V) return;
+  const val = Math.round(Number($('bpmInput').value) * 10) / 10;
+  if (!Number.isFinite(val) || val < 20 || val > 320) {
+    $('bpmInput').value = String(V.速度);
+    return say('BPM 速度需在 20 到 320 之间');
+  }
+  if (Math.abs(val - V.速度) < 0.05) return;
+  try {
+    await send('tempo', 'PUT', { 速度: val });
+    say(`速度已改为 ${val} BPM，后台重渲中…`);
+    await refresh();
+  } catch (e) {
+    $('bpmInput').value = String(V.速度);
+    say(e.message);
+  }
+};
+$('sendJsonCut').onclick = async () => {
+  const btn = $('sendJsonCut');
+  btn.blur();
+  btn.disabled = true;
+  try {
+    const r = await send('send_jsoncut', 'POST');
+    say(r?.说 || (r?.好 ? '已送到 JsonCut' : '未连接到 JsonCut'));
+  } catch (e) {
+    say(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+addEventListener('pointerdown', e => {
+  const pop = $('drumInstPop');
+  if (pop && !pop.hidden && !pop.contains(e.target) && !e.target.closest?.('.inst-btn')) pop.hidden = true;
+});
 addEventListener('keydown', e => {
-  if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-  if (e.code === 'Space') { e.preventDefault(); playing ? stopAudio(true) : startAudio(pausedAt); }
-  if (e.key === 'Escape' && !$('drawer').hidden) $('drawerClose').click();
+  const tag = e.target?.tagName;
+  if (/SELECT|TEXTAREA/.test(tag) || (tag === 'INPUT' && e.target.type !== 'range')) return;
+  if (e.code === 'Space') { e.preventDefault(); playing ? stopAudio(true) : startAudio(pausedAt); return; }
+  if (e.key === 'Escape') {
+    if (!$('drawer').hidden) $('drawerClose').click();
+    if ($('drumInstPop') && !$('drumInstPop').hidden) $('drumInstPop').hidden = true;
+    return;
+  }
+  if (tag === 'INPUT') return;
+  const dir = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (dir && V) {
+    e.preventDefault();
+    const nb = barsAll();
+    if (nb > 0) {
+      const t = curTime();
+      const i = Math.max(0, Math.min(nb - 1, Math.floor((t - V.开头空 + 0.02) / V.小节秒)));
+      const k = dir > 0 ? Math.min(nb - 1, i + 1) : (t - barT(i) > 0.4 ? i : Math.max(0, i - 1));
+      seek(barT(k), false);
+    }
+  }
 });
 
 // ── 留言（支持单点 & 区间 + 快捷词）──

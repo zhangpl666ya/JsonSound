@@ -8,7 +8,16 @@
 <header class="card">
   <button class="home" aria-label="返回列表" title="回到 JsonSound 列表" hidden><svg viewBox="0 0 24 24"><path d="M14.500 5 7.500 12l7 7 1.600-1.600L10.700 12l5.400-5.400z"/></svg>列表</button>
   <button id="play" class="round main" aria-label="播放或暂停" title="播放／停（空格）"></button>
-  <div id="song"><b id="name"></b><span id="facts" class="quiet"></span></div>
+  <div id="song">
+    <b id="name"></b>
+    <div class="factsRow">
+      <label class="bpm-ctl" title="直接修改 BPM 速度（回车或失焦保存）">
+        <input id="bpmInput" type="number" min="20" max="320" step="0.5" aria-label="BPM 速度">
+        <span>BPM</span>
+      </label>
+      <span id="facts" class="quiet"></span>
+    </div>
+  </div>
   <div id="where" title="当前播放所在小节与拍点"><span>第</span><b id="bar">1</b><span>小节</span><b id="beat">1</b><span>拍</span></div>
   <div id="stepbar" role="tablist" aria-label="试听阶段">
     <button data-step="1" title="1 循环：最满的几小节，一层一层叠起来听">1</button>
@@ -19,10 +28,12 @@
   </div>
   <div id="side">
     <span id="state" class="quiet"></span>
+    <button id="cancelRender" class="secondary" hidden title="取消正在进行的重渲">取消</button>
     <button id="genStems" class="accent" hidden title="当前工程缺少出/听/分轨文件，点此重新出声以启用独奏、静音和实时电平">生成分轨</button>
     <button id="saveMix" class="accent" hidden title="把刚才实时调好的音量写进 编曲.json 并重新出成品">保存混音</button>
     <button id="resetMix" class="secondary" hidden title="恢复到上次保存的音量">还原</button>
-    <button id="undo" class="secondary" title="退回上一次改动之前（开关层、混音、留言都算一次）">撤销</button>
+    <button id="undo" class="secondary" title="退回上一次改动之前（开关层、混音、速度、音色；不影响留言）">撤销</button>
+    <button id="sendJsonCut" class="secondary" title="把当前编曲登记并发送到 JsonCut 剪辑工程">送到 JsonCut</button>
   </div>
 </header>
 
@@ -103,6 +114,7 @@
   <div id="list"></div>
 </section>
 
+<div id="drumInstPop" class="card" hidden></div>
 <footer id="say" class="quiet"></footer>
 <div id="wait"><b>正在打开</b><span class="quiet">第一次要出一遍声，半分钟左右</span></div>
 <script type="module" src="编曲.js"></script>

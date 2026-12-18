@@ -10,7 +10,7 @@
   5 成品    混音、响度到 -14 LUFS，有画面就封进去
 谱的写法见同文件夹 说明.md。
 """
-import json, os, re, subprocess, sys, time
+import hashlib, json, math, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -20,8 +20,35 @@ sys.path.insert(0, str(HERE))
 import 音色 as Y
 from 音色 import SR, db, hp, lp, peq, sat, fade
 
-FF = HERE.parent / '环境/ffmpeg/ffmpeg.exe'
+
+def _env_dir():
+    override = os.environ.get('JSONSOUND_ENV_DIR')
+    if override:
+        return Path(override).resolve()
+    root = os.environ.get('JSONSOUND_ROOT')
+    return (Path(root).resolve() if root else HERE.parent) / '环境'
+
+
+def _resolve_ffmpeg():
+    for key in ('JSONSOUND_FFMPEG', 'FFMPEG_PATH'):
+        val = os.environ.get(key)
+        if val:
+            return Path(val).resolve()
+    bundled = _env_dir() / 'ffmpeg/ffmpeg.exe'
+    if bundled.is_file():
+        return bundled
+    found = shutil.which('ffmpeg')
+    return Path(found) if found else bundled
+
+
+FF = _resolve_ffmpeg()
 STEP_MARK = {'X': 1.0, 'x': .8, 'o': .45}
+CACHE_VER = 1
+CACHE_MAX_ENTRIES = 96
+
+
+def emit_progress(step, total=5, label=''):
+    print('@@PROGRESS ' + json.dumps({'step': int(step), 'total': int(total), 'label': str(label)}, ensure_ascii=False), flush=True)
 
 
 def die(msg):
@@ -178,19 +205,159 @@ PAN = {'踩镲': .25, '开镲': .25, '沙锤': -.35, '铃鼓': .35, '木块': -.
 def render(sc, L, evs, n):
     buf = np.zeros((n, 2))
     pan = float(L.get('声像', 0))
-    for i, (t, what, dur, vel, lane) in enumerate(evs):
+    for idx, (t, what, dur, vel, lane) in enumerate(evs):
         if L['kind'] == '鼓':
-            name = L['乐器'][lane]; x = Y.INST[name][1](vel, i)
+            name = L['乐器'][lane]; x = Y.INST[name][1](vel, idx)
             p = PAN.get(name, 0) + pan
         else:
             R = float(L.get('收', 0))                       # 收尾秒：音停时用这么长慢慢收掉（长音、片子配乐用）
             x = Y.INST[L['乐器']][1](what if L['kind'] == '音' else list(what), dur + R, vel); p = pan
             if R:
-                i, k = int(dur * SR), int(R * SR)
-                x = x[:i + k].copy(); w = np.cos(np.linspace(0, np.pi / 2, len(x) - min(i, len(x)))) ** 2
-                x[min(i, len(x)):] *= w[:, None] if x.ndim == 2 else w
+                ci, ck = int(dur * SR), int(R * SR)
+                x = x[:ci + ck].copy(); w = np.cos(np.linspace(0, np.pi / 2, len(x) - min(ci, len(x)))) ** 2
+                x[min(ci, len(x)):] *= w[:, None] if x.ndim == 2 else w
         put(buf, x, t, p)
     return buf
+
+
+class _RelScore:
+    """相对时间（t0=0, bar0=0）的轻量 Score 视图，用于干声 cell/loop 缓存。"""
+    def __init__(self, sc):
+        self.bpm = sc.bpm
+        self.beats = sc.beats
+        self.grid = sc.grid
+        self.beat = sc.beat
+        self.bar = sc.bar
+        self.step = sc.step
+        self.per_bar = sc.per_bar
+        self.t0 = 0.0
+        self.swing = sc.swing
+        self.layers = sc.layers
+        self.names = sc.names
+
+    def step_time(self, bar0, k):
+        t = bar0 * self.bar + k * self.step
+        if self.swing and self.grid == 4 and k % 2 == 1:
+            t += self.swing * self.step
+        return t
+
+
+def _cache_hash(obj):
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+
+
+def _timing_payload(sc):
+    return {'速度': sc.bpm, '每小节拍': sc.beats, '每拍格': sc.grid, '摇摆': sc.swing}
+
+
+def _layer_synth_payload(L):
+    return {
+        '名': L['名'],
+        'kind': L['kind'],
+        '乐器': L.get('乐器'),
+        '型': L.get('型'),
+        '音': L.get('音'),
+        '和弦': L.get('和弦'),
+        '力': float(L.get('力', 1.0)),
+        '八度': int(L.get('八度', 0)),
+        '音区': int(L.get('音区', 64)),
+        '声像': float(L.get('声像', 0)),
+        '收': float(L.get('收', 0)),
+        '道响': L.get('道响', {}),
+    }
+
+
+def _render_padded_cell(L, evs, min_dur_sec):
+    """渲染相对干声并按 max_event_end + release_tail + 0.05s 补尾，绝不截断延音/收尾。"""
+    if not evs:
+        return np.zeros((max(1, math.ceil(min_dur_sec * SR)), 2), dtype=np.float32)
+    pan = float(L.get('声像', 0))
+    rel_cfg = float(L.get('收', 0))
+    clips = []
+    max_event_end = 0.0
+    max_audio_end = 0.0
+    for idx, (t, what, dur, vel, lane) in enumerate(evs):
+        if L['kind'] == '鼓':
+            name = L['乐器'][lane]
+            x = Y.INST[name][1](vel, idx)
+            p = PAN.get(name, 0) + pan
+        else:
+            x = Y.INST[L['乐器']][1](what if L['kind'] == '音' else list(what), dur + rel_cfg, vel)
+            p = pan
+            if rel_cfg:
+                ci, ck = int(dur * SR), int(rel_cfg * SR)
+                x = x[:ci + ck].copy()
+                w = np.cos(np.linspace(0, np.pi / 2, len(x) - min(ci, len(x)))) ** 2
+                x[min(ci, len(x)):] *= w[:, None] if x.ndim == 2 else w
+        clips.append((t, x, p))
+        ev_end = t + dur
+        if ev_end > max_event_end:
+            max_event_end = ev_end
+        au_end = t + len(x) / SR
+        if au_end > max_audio_end:
+            max_audio_end = au_end
+    release_tail = max(rel_cfg, max_audio_end - max_event_end, 0.0)
+    n_cell = max(1, math.ceil(max(min_dur_sec, max_event_end + release_tail + 0.05) * SR))
+    buf = np.zeros((n_cell, 2), dtype=np.float64)
+    for t, x, p in clips:
+        put(buf, x, t, p)
+    return buf.astype(np.float32)
+
+
+def _save_npz_atomic(path, compressed=False, **arrays):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'{path.stem}.{os.getpid()}.tmp.npz')
+    try:
+        with open(tmp, 'wb') as f:
+            if compressed:
+                np.savez_compressed(f, **arrays)
+            else:
+                np.savez(f, **arrays)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _touch_file(p):
+    try:
+        os.utime(p, None)
+    except OSError:
+        pass
+
+
+def _cleanup_cache(cache_dir):
+    if not cache_dir.exists():
+        return
+    for tmp in cache_dir.glob('*.tmp*'):
+        tmp.unlink(missing_ok=True)
+    entries = [p for p in cache_dir.glob('*.npz') if p.is_file()]
+    if len(entries) > CACHE_MAX_ENTRIES:
+        entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in entries[CACHE_MAX_ENTRIES:]:
+            old.unlink(missing_ok=True)
+
+
+def _load_manifest(cache_dir):
+    mf = cache_dir / 'manifest.json'
+    try:
+        return json.loads(mf.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_manifest(cache_dir, manifest):
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    mf = cache_dir / 'manifest.json'
+    tmp = mf.with_name(f'manifest.{os.getpid()}.tmp.json')
+    try:
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp, mf)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def put(buf, x, t, pan=0.0, g=1.0):
@@ -203,56 +370,115 @@ def put(buf, x, t, pan=0.0, g=1.0):
 
 
 # ───────────────────────── 混音 ─────────────────────────
+_IR_CACHE = {}
+
+
 def make_ir(rt, pre, seed, bright=1.0, dens=0.02):
+    key = (round(float(rt), 4), round(float(pre), 4), int(seed), round(float(bright), 4), round(float(dens), 4))
+    cached = _IR_CACHE.get(key)
+    if cached is not None:
+        return cached
     g = np.random.default_rng(seed); L = int(rt * 1.4 * SR); t = np.arange(L) / SR
     nz = g.normal(0, 1, (L, 2)); out = np.zeros((L, 2))
     for (a, b, k) in ((180, 600, 1.05), (600, 2200, 1.0), (2200, 6000, 0.72 * bright), (6000, 14000, 0.42 * bright)):
         out += Y.bp(nz, a, b, 2) * np.exp(-6.9 * t / (rt * k))[:, None]
     out *= (1 - np.exp(-t / dens))[:, None]
     out = np.concatenate([np.zeros((int(pre * SR), 2)), out])
-    return out / np.sqrt((out ** 2).sum(0).mean())
+    ir = out / np.sqrt((out ** 2).sum(0).mean())
+    if len(_IR_CACHE) >= 16:
+        _IR_CACHE.clear()
+    _IR_CACHE[key] = ir
+    return ir
+
+
+_DUCK_CACHE = {}
 
 
 def duck(times, depth, n, hold=.02, rel=.06):
+    key = (tuple(round(float(x), 6) for x in times), round(float(depth), 6), int(n), round(float(hold), 6), round(float(rel), 6))
+    cached = _DUCK_CACHE.get(key)
+    if cached is not None:
+        return cached
     L = int((hold + rel) * SR); t = np.arange(L) / SR
     sh = 1 - depth * (1 - np.sin(np.pi / 2 * np.clip((t - hold) / rel, 0, 1)) ** 1.6)
     g = np.ones(n)
     for x in times:
         i = int(x * SR)
         if 0 <= i < n: k = min(L, n - i); g[i:i + k] = np.minimum(g[i:i + k], sh[:k])
-    return g[:, None]
+    out = g[:, None]
+    if len(_DUCK_CACHE) >= 32:
+        _DUCK_CACHE.clear()
+    _DUCK_CACHE[key] = out
+    return out
 
 
-def comp(x, thr, ratio, atk, rel, knee=6.0):
-    H = 48; n = len(x) // H
+def comp(x, thr, ratio, atk, rel, knee=6.0, hop=48):
+    H = hop; n = len(x) // H
     p = (x[:n * H] ** 2).mean(1).reshape(n, H).mean(1); o = 10 * np.log10(p + 1e-10) - thr
     gr = np.where(o < -knee / 2, 0, np.where(o > knee / 2, o, (o + knee / 2) ** 2 / (2 * knee))) * (1 - 1 / ratio)
-    a, r = np.exp(-1 / (atk * 1000)), np.exp(-1 / (rel * 1000)); y = np.zeros(n); s = 0.
-    for i in range(n):
-        c = a if gr[i] > s else r; s = c * s + (1 - c) * gr[i]; y[i] = s
-    return x * db(-np.interp(np.arange(len(x)), np.arange(n) * H + H / 2, y))[:, None]
+    a, r = math.exp(-H / (atk * SR)), math.exp(-H / (rel * SR)); y = [0.0] * n; s = 0.0
+    for i, g_val in enumerate(gr.tolist()):
+        c = a if g_val > s else r; s = c * s + (1.0 - c) * g_val; y[i] = s
+    return x * db(-np.interp(np.arange(len(x)), np.arange(n) * H + H / 2, np.asarray(y)))[:, None]
 
 
-def limiter(x, ceil_db):
-    from scipy.ndimage import minimum_filter1d, maximum_filter1d
+_METERS = {}
+_CELL_MEM_CACHE = {}
+_LOOP_MEM_CACHE = {}
+_ADORN_MEM_CACHE = {}
+
+
+def _meter(sr, block_size=0.4):
+    key = (int(sr), round(float(block_size), 3))
+    m = _METERS.get(key)
+    if m is None:
+        import pyloudnorm as pyln
+        m = pyln.Meter(sr, block_size=block_size)
+        _METERS[key] = m
+    return m
+
+
+def limiter(x, ceil_db, quick=False):
+    from scipy.ndimage import minimum_filter1d, maximum_filter1d, uniform_filter1d
     from scipy.signal import resample_poly, oaconvolve
     c = db(ceil_db)
-    def peaks(x):
+    if quick:
+        pk = np.abs(x).max(1)
+        if float(pk.max()) <= c:
+            return x
+        H = 48
+        nb = len(pk) // H
+        if nb > 16:
+            bpk = pk[:nb * H].reshape(nb, H).max(1)
+            bg = np.minimum(1.0, c / np.maximum(bpk, 1e-9)).astype(np.float32, copy=False)
+            bg = uniform_filter1d(minimum_filter1d(bg, 9), 9, mode='nearest')
+            g = np.interp(np.arange(len(x), dtype=np.float32), (np.arange(nb, dtype=np.float32) + 0.5) * H, bg)
+            return x * g[:, None]
+        g = np.minimum(1.0, c / np.maximum(pk, 1e-9)).astype(np.float32, copy=False)
+        W = int(0.008 * SR) | 1
+        g = minimum_filter1d(g, W)
+        return x * uniform_filter1d(g, W, mode='nearest')[:, None]
+    def peaks(x, oversample=True):
         """每个采样点的真峰值（4 倍过采样）。只在接近上限的地方过采样，其他地方真峰值不可能碰到上限，用采样值就够"""
         pk = np.abs(x).max(1)
-        B = 4800; near = np.unique(np.flatnonzero(pk > c * .5) // B)
+        if not oversample:
+            return pk
+        B = 4800; near = np.unique(np.flatnonzero(pk > c * .78) // B)
         if len(near) * B > len(x) * .3:                          # 到处都接近上限（流行歌）：整首一起算更快
-            u = np.abs(resample_poly(x, 4, 1, axis=0)).max(1); return u[:len(x) * 4].reshape(-1, 4).max(1)
+            u = np.abs(resample_poly(x.astype(np.float32, copy=False), 4, 1, axis=0)).max(1)
+            return u[:len(x) * 4].reshape(-1, 4).max(1)
         for k in near:
             a, z = max(0, k * B - 64), min(len(x), (k + 1) * B + 64)
-            u = np.abs(resample_poly(x[a:z], 4, 1, axis=0)).max(1)[:(z - a) * 4].reshape(-1, 4).max(1)
+            u = np.abs(resample_poly(x[a:z].astype(np.float32, copy=False), 4, 1, axis=0)).max(1)[:(z - a) * 4].reshape(-1, 4).max(1)
             i0 = k * B - a; pk[k * B:min(len(x), (k + 1) * B)] = u[i0:i0 + min(B, len(x) - k * B)]
         return pk
     for over, win in ((1.12, 0.030), (1.0, 0.003), (1.0, 0.002)):
-        pk = peaks(x)
+        pk = peaks(x, oversample=(over <= 1.0))
+        if float(pk.max()) <= c * over * 1.002:
+            continue
         g = np.minimum(1, c * over / np.maximum(maximum_filter1d(pk, 5), 1e-9))
-        W = int(win * SR) | 1; g = minimum_filter1d(g, W)
-        w = np.hanning(W + 2)[1:-1]; w /= w.sum()
+        W = int(win * SR) | 1; g = minimum_filter1d(g, W).astype(np.float32, copy=False)
+        w = np.hanning(W + 2)[1:-1].astype(np.float32); w /= w.sum()
         x = x * oaconvolve(np.pad(g, W // 2, mode='edge'), w, 'valid')[:, None]           # 和 np.convolve 一样，长曲子快几十倍
     return x
 
@@ -260,24 +486,34 @@ def limiter(x, ceil_db):
 def master(x, lufs=-14., light=False, quick=False):
     """light（谱里 "母带": "轻"）：不压缩不加饱和，只拉响度、削尖峰。给片子配乐用，轻和响的落差留着。
     quick：只测一次响度、削一次峰（第 1–4 步用，只为互相比着听，差零点几分贝不要紧；长曲子快很多）"""
-    import pyloudnorm as pyln
+    if quick:
+        x = hp(x.astype(np.float32, copy=False), 28)
+        pk = float(np.abs(x).max())
+        if pk < 1e-6: return x
+        if light:
+            x = x / pk
+        else:
+            x = comp(x / np.sqrt(float((x ** 2).mean()) + 1e-12) * .1, -22, 1.8, .025, .12, hop=192)
+        step = 6 if len(x) >= SR else 1
+        g = lufs - _meter(SR // step).integrated_loudness(x[::step])
+        g = 0. if not np.isfinite(g) else g
+        return fade(limiter(x * db(g), -1.5, quick=True), .001, .05)
     x = hp(x, 28)
     lo = lp(x, 120, 2); x = x - (lo - lo.mean(1, keepdims=True))                  # 120 Hz 以下收成单声道
     if np.abs(x).max() < 1e-6: return x
     if light:
         x = x / np.abs(x).max()
     else:
-        x = comp(x / np.sqrt((x ** 2).mean() + 1e-12) * .1, -22, 1.8, .025, .12)
-        x = sat(x / np.abs(x).max(), 1.25)
-    met = pyln.Meter(SR); y = x
+        x = comp(x / np.sqrt((x ** 2).mean() + 1e-12) * .1, -22, 1.8, .025, .12, hop=48)
+        x = sat((x / np.abs(x).max()).astype(np.float32, copy=False), 1.25)
+    met = _meter(SR); y = x
     g = lufs - met.integrated_loudness(x)                                  # 先按没削峰的算一个起点，通常一两次就对上
     g = 0. if not np.isfinite(g) else g
-    if quick: return fade(limiter(x * db(g), -1.5), .001, .05)
-    for _ in range(8):
+    for _ in range(4):
         y = limiter(x * db(g), -1.5); L = met.integrated_loudness(y)
         if not np.isfinite(L): break
         g += lufs - L
-        if abs(L - lufs) < .1: break
+        if abs(L - lufs) < .15: break
     return fade(y, .001, .05)
 
 
@@ -310,10 +546,18 @@ def level(sc, k, x, kicks):
 
 def hall(sc, send):
     """混响的回声（"混响秒"多长），加到干声上"""
-    if not np.abs(send).max() > 0: return 0
+    nz = np.flatnonzero(np.abs(send).max(1) > 1e-7)
+    if not len(nz): return 0
     from scipy.signal import fftconvolve
     n = len(send); ir = make_ir(float(sc.d.get('混响秒', .3)), .006, 13, 1.1, .003)
-    return np.stack([fftconvolve(hp(send[:, c], 300), ir[:, c])[:n] for c in (0, 1)], 1)
+    a = int(nz[0]); b = min(n, int(nz[-1]) + 1 + len(ir))
+    seg = hp(send[a:b].astype(np.float32, copy=False), 300)
+    wet = fftconvolve(seg, ir.astype(np.float32, copy=False), axes=0)[:b - a]
+    if a == 0 and b == n:
+        return wet
+    out = np.zeros((n, 2), dtype=np.float32)
+    out[a:b] = wet
+    return out
 
 
 # ───────────────────────── 做 ─────────────────────────
@@ -367,8 +611,21 @@ def parts(sc, L, lanes, buf, n):
     return out
 
 
+def _write_wav_atomic(path, data, subtype='PCM_24', clip=True):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'{path.stem}.{os.getpid()}.tmp.wav')
+    try:
+        arr = np.clip(data, -1, 1) if clip else data
+        sf.write(tmp, arr, SR, subtype=subtype, format='WAV')
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write(path, x):
-    sf.write(path, np.clip(x, -1, 1), SR, subtype='PCM_24')
+    _write_wav_atomic(path, x, subtype='PCM_24', clip=True)
 
 
 def do(a):
@@ -398,99 +655,441 @@ def _do(a, sc, out, R):
     upto = a.到
     M = lambda x, l: master(x, l, sc.d.get('母带') == '轻', quick=l == -16)
     loop = sc.d.get('循环') or die('谱里缺"循环"（第 1 步：最满的那几小节）')
+    cache_dir = out / '.cache'
+    cache_dir.mkdir(exist_ok=True)
+    manifest = _load_manifest(cache_dir)
+    sc_rel = _RelScore(sc)
+    timing_p = _timing_payload(sc)
     print(f'{sc.path.name}：{sc.bpm:g} 拍/分，{sc.beats} 拍一小节（{sc.bar:.3f} 秒），一格 {sc.step * 1000:.0f} 毫秒；{len(sc.sections)} 段 {sc.total_bars} 小节，{sc.total_bars * sc.bar + sc.t0:.1f} 秒')
 
     # 1 循环：照层的顺序一层一层加，循环放两遍
+    emit_progress(1, 5, '1/5 循环')
     nb = int(loop['小节']); reps = 2
     n = int((sc.t0 + nb * reps * sc.bar + 2.5) * SR)
-    acc, step = {}, 0
     d1 = out / '1_循环'; d1.mkdir(exist_ok=True)
-    for f in d1.glob('*.wav'): f.unlink()
+    loop_entries = []
+    loop_hashes = {}
     for L in sc.layers:
         pid = loop['用'].get(L['名'])
         if pid is None: continue
-        acc[L['名']] = render(sc, L, events(sc, L, str(pid), 0, nb * reps), n)
-        step += 1
-        if L['kind'] == '鼓':
-            loop_kicks = sorted(set(locals().get('loop_kicks', [])) | {t for t, w, d, v, ln in events(sc, L, str(pid), 0, nb * reps) if L['乐器'].get(ln) == '底鼓'})
-        kicks = locals().get('loop_kicks', [])
-        write(d1 / f'{step}_{"+".join(acc)}.wav', M(mixdown(sc, acc, kicks)[:int((sc.t0 + nb * reps * sc.bar + 1.5) * SR)], -16))
-        R['步'].setdefault('1', []).append([L['名'], f'1_循环/{step}_{"+".join(acc)}.wav'])
+        lkey = _cache_hash({'type': 'loop', 'ver': CACHE_VER, 'layer': _layer_synth_payload(L), 'timing': timing_p, 'pid': str(pid), 'nb': nb, 'reps': reps})
+        loop_hashes[L['名']] = lkey
+        loop_entries.append((L, str(pid), lkey))
+
+    step1_names = []
+    acc_names = []
+    for idx, (L, _, _) in enumerate(loop_entries, 1):
+        acc_names.append(L['名'])
+        fname = f'{idx}_{"+".join(acc_names)}.wav'
+        step1_names.append((L['名'], fname))
+    step1_hash = _cache_hash({
+        'ver': CACHE_VER,
+        'layers': [(L['名'], lk, L.get('让底鼓'), L.get('混响'), L.get('贝斯'), L['kind']) for L, _, lk in loop_entries],
+        'mix': {k: sc.d.get('混音', {}).get(k) for k in sc.names},
+        'reverb': float(sc.d.get('混响秒', .3)),
+        'master': sc.d.get('母带'),
+        't0': sc.t0, 'nb': nb, 'bar': sc.bar,
+    })
+
+    if manifest.get('step1_hash') == step1_hash and step1_names and all((d1 / fn).is_file() for _, fn in step1_names):
+        for lname, fn in step1_names:
+            R['步'].setdefault('1', []).append([lname, f'1_循环/{fn}'])
+        step = len(step1_names)
+    else:
+        n1 = int((sc.t0 + nb * reps * sc.bar + 1.5) * SR)
+        acc, step, loop_kicks = {}, 0, []
+        leveled = {}
+        kicks_sig = ()
+        written_step1 = set()
+        out1 = np.zeros((n1, 2), dtype=np.float64)
+        send1 = np.zeros((n1, 2), dtype=np.float64)
+        last_hall = None
+        last_hall_send_id = None
+        step1_jobs = []
+        for L, pid, lkey in loop_entries:
+            cf = cache_dir / f'loop_{lkey}.npz'
+            c_buf = None
+            kicks_rel = []
+            if cf.is_file():
+                mem = _LOOP_MEM_CACHE.get(lkey)
+                if mem is not None:
+                    c_buf, kicks_rel = mem
+                    _touch_file(cf)
+                else:
+                    try:
+                        with np.load(cf, allow_pickle=False) as data:
+                            c_buf = data['buf']
+                            meta = json.loads(data['meta'].tobytes().decode('utf-8'))
+                            kicks_rel = meta.get('kicks', [])
+                        _touch_file(cf)
+                    except Exception:
+                        c_buf = None
+            if c_buf is None:
+                evs_rel = events(sc_rel, L, pid, 0, nb * reps)
+                c_buf = _render_padded_cell(L, evs_rel, nb * reps * sc.bar)
+                kicks_rel = [t for t, w, d, v, ln in evs_rel if L['kind'] == '鼓' and L['乐器'].get(ln) == '底鼓']
+                meta_bytes = np.frombuffer(json.dumps({'kicks': kicks_rel}, ensure_ascii=False).encode('utf-8'), dtype=np.uint8)
+                _save_npz_atomic(cf, buf=c_buf, meta=meta_bytes)
+            if len(_LOOP_MEM_CACHE) >= 32:
+                _LOOP_MEM_CACHE.clear()
+            _LOOP_MEM_CACHE[lkey] = (c_buf, kicks_rel)
+            layer_buf = np.zeros((n1, 2), dtype=np.float64)
+            put(layer_buf, c_buf, sc.t0)
+            acc[L['名']] = layer_buf
+            if kicks_rel:
+                loop_kicks = sorted(set(loop_kicks) | {sc.t0 + kt for kt in kicks_rel})
+            new_sig = tuple(loop_kicks)
+            if new_sig != kicks_sig:
+                leveled.clear()
+                kicks_sig = new_sig
+                last_hall = None
+            out1.fill(0)
+            send1.fill(0)
+            send_sig = []
+            for k_acc, buf_acc in acc.items():
+                if k_acc not in leveled:
+                    leveled[k_acc] = level(sc, k_acc, buf_acc, loop_kicks)
+                lx, ls = leveled[k_acc]
+                out1 += lx
+                if ls:
+                    send1 += lx * ls
+                    send_sig.append((k_acc, id(lx), ls))
+            send_sig = tuple(send_sig)
+            if send_sig != last_hall_send_id or last_hall is None:
+                last_hall = hall(sc, send1)
+                last_hall_send_id = send_sig
+            step += 1
+            fn = f'{step}_{"+".join(acc)}.wav'
+            step1_jobs.append((L['名'], fn, out1 + last_hall))
+        from concurrent.futures import ThreadPoolExecutor
+        def _run_step1_job(job):
+            _, fn, mix1 = job
+            write(d1 / fn, M(mix1, -16))
+        if len(step1_jobs) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(step1_jobs))) as ex:
+                list(ex.map(_run_step1_job, step1_jobs))
+        elif step1_jobs:
+            _run_step1_job(step1_jobs[0])
+        for lname, fn, _ in step1_jobs:
+            written_step1.add(fn)
+            R['步'].setdefault('1', []).append([lname, f'1_循环/{fn}'])
+        for f in d1.glob('*.wav'):
+            if f.name not in written_step1:
+                f.unlink(missing_ok=True)
+        manifest['step1_hash'] = step1_hash
+        _save_manifest(cache_dir, manifest)
+
     R['到'] = 1
     print(f'1 循环：{nb} 小节放两遍，一层一层加，{step} 个文件在 {d1}')
-    if upto < 2: return
+    if upto < 2:
+        _cleanup_cache(cache_dir)
+        return
 
     if not sc.sections: die('谱里缺"段落"')
+    emit_progress(2, 5, '2/5 旋律')
     N = int((sc.t0 + sc.total_bars * sc.bar + 3) * SR)
-    ev, on = song_events(sc)
-    kicks = sorted(t for L in sc.layers if L['kind'] == '鼓' for t, w, d, v, ln in ev[L['名']] if L['乐器'].get(ln) == '底鼓')
-    lane_bufs = {L['名']: {ln: render(sc, L, [e for e in ev[L['名']] if e[4] == ln], N) for ln in L['乐器'] if any(e[4] == ln for e in ev[L['名']])}
-                 for L in sc.layers if L['kind'] == '鼓' and ev[L['名']]}       # 鼓按道分开出，窗口里能单听一道，加起来就是这层
-    bufs = {L['名']: sum(lane_bufs[L['名']].values()) if L['名'] in lane_bufs else render(sc, L, ev[L['名']], N) for L in sc.layers if ev[L['名']]}
+    ev = {k: [] for k in sc.names}
+    on = []
+    kicks = []
+    bufs = {}
+    lane_bufs = {}
+    layer_cell_keys = {k: [] for k in sc.names}
+    b0 = 0
+    for s_idx, s in enumerate(sc.sections):
+        nb_s = int(s['小节']); use = s.get('用', {}); s_db = float(s.get('响', 0))
+        g_s = db(s_db)
+        sec_t0 = sc.t0 + b0 * sc.bar
+        for k, pid in use.items():
+            if k not in ev: die(f'段落"{s.get("名", "")}"用了没有的层"{k}"')
+            if pid is None: continue
+            L = sc.layers[sc.names.index(k)]
+            pid_s = str(pid)
+            ckey = _cache_hash({
+                'type': 'cell', 'ver': CACHE_VER,
+                'layer': _layer_synth_payload(L),
+                'timing': timing_p,
+                'pid': pid_s, 'nb': nb_s, 's_db': s_db,
+            })
+            layer_cell_keys[k].append((b0, nb_s, ckey))
+            cf = cache_dir / f'cell_{ckey}.npz'
+            evs_rel = None
+            kicks_rel = []
+            cell_buf = None
+            cell_lanes = None
+            if cf.is_file():
+                mem = _CELL_MEM_CACHE.get(ckey)
+                if mem is not None:
+                    evs_rel, kicks_rel, cell_buf, cell_lanes = mem
+                    _touch_file(cf)
+                else:
+                    try:
+                        with np.load(cf, allow_pickle=False) as data:
+                            meta = json.loads(data['meta'].tobytes().decode('utf-8'))
+                            raw_evs = meta['evs']
+                            evs_rel = [(e[0], tuple(e[1]) if isinstance(e[1], list) else e[1], e[2], e[3], e[4]) for e in raw_evs]
+                            kicks_rel = meta.get('kicks', [])
+                            if L['kind'] == '鼓':
+                                cell_lanes = {ln: data[f'lane__{idx}'] for idx, ln in enumerate(meta.get('lanes', []))}
+                            else:
+                                cell_buf = data['buf']
+                        _touch_file(cf)
+                    except Exception:
+                        evs_rel = None
+            if evs_rel is None:
+                evs_rel = events(sc_rel, L, pid_s, 0, nb_s)
+                if s_db != 0:
+                    evs_rel = [(t, w, d, v * g_s, ln) for t, w, d, v, ln in evs_rel]
+                if L['kind'] == '鼓':
+                    cell_lanes = {}
+                    for ln in L['乐器']:
+                        lane_evs = [e for e in evs_rel if e[4] == ln]
+                        if lane_evs:
+                            cell_lanes[ln] = _render_padded_cell(L, lane_evs, nb_s * sc.bar)
+                    kicks_rel = [t for t, w, d, v, ln in evs_rel if L['乐器'].get(ln) == '底鼓']
+                    meta_obj = {'evs': evs_rel, 'kicks': kicks_rel, 'lanes': list(cell_lanes.keys())}
+                    lane_arrays = {f'lane__{idx}': arr for idx, arr in enumerate(cell_lanes.values())}
+                    _save_npz_atomic(cf, meta=np.frombuffer(json.dumps(meta_obj, ensure_ascii=False).encode('utf-8'), dtype=np.uint8), **lane_arrays)
+                else:
+                    cell_buf = _render_padded_cell(L, evs_rel, nb_s * sc.bar)
+                    meta_obj = {'evs': evs_rel, 'kicks': []}
+                    _save_npz_atomic(cf, buf=cell_buf, meta=np.frombuffer(json.dumps(meta_obj, ensure_ascii=False).encode('utf-8'), dtype=np.uint8))
+            if len(_CELL_MEM_CACHE) >= 128:
+                _CELL_MEM_CACHE.clear()
+            _CELL_MEM_CACHE[ckey] = (evs_rel, kicks_rel, cell_buf, cell_lanes)
+
+            ev[k].extend((sec_t0 + t, w, d, v, ln) for t, w, d, v, ln in evs_rel)
+            if kicks_rel:
+                kicks.extend(sec_t0 + kt for kt in kicks_rel)
+            if L['kind'] == '鼓':
+                if cell_lanes:
+                    lmap = lane_bufs.setdefault(k, {})
+                    layer_buf = bufs.setdefault(k, np.zeros((N, 2), dtype=np.float64))
+                    for ln, c_arr in cell_lanes.items():
+                        ln_buf = lmap.setdefault(ln, np.zeros((N, 2), dtype=np.float64))
+                        put(ln_buf, c_arr, sec_t0)
+                        put(layer_buf, c_arr, sec_t0)
+            else:
+                if evs_rel:
+                    layer_buf = bufs.setdefault(k, np.zeros((N, 2), dtype=np.float64))
+                    put(layer_buf, cell_buf, sec_t0)
+        on += [[k for k, pid in use.items() if pid is not None]] * nb_s
+        b0 += nb_s
+    kicks.sort()
     R['事件'] = {L['名']: lanes_of(L, ev[L['名']]) for L in sc.layers}
+    layer_dry_hashes = {
+        L['名']: _cache_hash({'ver': CACHE_VER, 'cells': layer_cell_keys[L['名']], 't0': sc.t0, 'bar': sc.bar, 'N': N})
+        for L in sc.layers if L['名'] in bufs
+    }
 
     # 2 旋律：主旋律＋和弦
     mel = [L['名'] for L in sc.layers if L.get('主旋律')]
     harm = [L['名'] for L in sc.layers if L['kind'] == '和弦']
     if mel or harm:
-        write(out / '2_旋律.wav', M(mixdown(sc, {k: bufs[k] for k in mel + harm if k in bufs}, []), -16))
+        step2_layers = [L for L in sc.layers if L['名'] in (mel + harm) and L['名'] in bufs]
+        step2_hash = _cache_hash({
+            'ver': CACHE_VER,
+            'layers': [(L['名'], layer_dry_hashes[L['名']], L.get('让底鼓'), L.get('混响'), L.get('贝斯'), L['kind']) for L in step2_layers],
+            'mix': {L['名']: sc.d.get('混音', {}).get(L['名']) for L in step2_layers},
+            'reverb': float(sc.d.get('混响秒', .3)),
+            'master': sc.d.get('母带'),
+            'N': N,
+        })
+        if manifest.get('step2_hash') == step2_hash and (out / '2_旋律.wav').is_file():
+            R['步']['2'] = '2_旋律.wav'
+        else:
+            write(out / '2_旋律.wav', M(mixdown(sc, {k: bufs[k] for k in mel + harm if k in bufs}, []), -16))
+            R['步']['2'] = '2_旋律.wav'
+            manifest['step2_hash'] = step2_hash
+            _save_manifest(cache_dir, manifest)
         print(f'2 旋律：{"、".join(mel) or "（没标主旋律）"} ＋ {"、".join(harm) or "（没有和弦层）"}，整首 → {out / "2_旋律.wav"}')
-        R['步']['2'] = '2_旋律.wav'
     R['到'] = 2
-    if upto < 3: return
+    if upto < 3:
+        _cleanup_cache(cache_dir)
+        return
 
     # 3 排段落
-    write(out / '3_排段落.wav', M(mixdown(sc, bufs, kicks), -16))
+    emit_progress(3, 5, '3/5 排段落')
+    step3_hash = _cache_hash({
+        'ver': CACHE_VER,
+        'layers': [(L['名'], layer_dry_hashes[L['名']], L.get('让底鼓'), L.get('混响'), L.get('贝斯'), L['kind']) for L in sc.layers if L['名'] in bufs],
+        'kicks': [round(k, 6) for k in kicks],
+        'mix': {k: sc.d.get('混音', {}).get(k) for k in sc.names},
+        'reverb': float(sc.d.get('混响秒', .3)),
+        'master': sc.d.get('母带'),
+        'N': N,
+    })
+    step3_dry_cache = None
+    if manifest.get('step3_hash') == step3_hash and (out / '3_排段落.wav').is_file():
+        R['步']['3'] = '3_排段落.wav'
+    else:
+        out3 = np.zeros((N, 2), dtype=np.float64)
+        send3 = np.zeros((N, 2), dtype=np.float64)
+        for L in sc.layers:
+            k = L['名']
+            if k not in bufs:
+                continue
+            lx, ls = level(sc, k, bufs[k], kicks)
+            out3 += lx
+            send3 += lx * ls
+        step3_dry_cache = (out3, send3, hall(sc, send3))
+        write(out / '3_排段落.wav', M(out3 + step3_dry_cache[2], -16))
+        R['步']['3'] = '3_排段落.wav'
+        manifest['step3_hash'] = step3_hash
+        _save_manifest(cache_dir, manifest)
     print(f'3 排段落：→ {out / "3_排段落.wav"}')
-    R['步']['3'] = '3_排段落.wav'; R['到'] = 3
+    R['到'] = 3
     table(sc, on)
-    if upto < 4: return
+    if upto < 4:
+        _cleanup_cache(cache_dir)
+        return
 
     # 4 点缀、停
-    fx, hits, fx_each = adorn(sc, N)
-    if hits: bufs['点缀'] = fx
-    gate(sc, bufs, N)
-    full = mixdown(sc, bufs, kicks) + 0
-    write(out / '4_点缀.wav', M(full, -16))
+    emit_progress(4, 5, '4/5 点缀')
+    adorn_key = _cache_hash({'type': 'adorn', 'ver': CACHE_VER, '点缀': sc.d.get('点缀', []), 'timing': timing_p, 't0': sc.t0, 'N': N})
+    af = cache_dir / f'adorn_{adorn_key}.npz'
+    fx = hits = fx_each = None
+    if af.is_file():
+        mem = _ADORN_MEM_CACHE.get(adorn_key)
+        if mem is not None:
+            hits, fx_each, fx = mem
+            _touch_file(af)
+        else:
+            try:
+                with np.load(af, allow_pickle=False) as data:
+                    meta = json.loads(data['meta'].tobytes().decode('utf-8'))
+                    hits = [tuple(h) for h in meta.get('hits', [])]
+                    fx_each = {nm: data[f'fx__{idx}'].astype(np.float64) for idx, nm in enumerate(meta.get('names', []))}
+                    fx = sum(fx_each.values()) if fx_each else np.zeros((N, 2))
+                _touch_file(af)
+            except Exception:
+                fx = None
+    if fx is None:
+        fx, hits, fx_each = adorn(sc, N)
+        meta_obj = {'hits': [[float(t), nm] for t, nm in hits], 'names': list(fx_each.keys())}
+        fx_arrays = {f'fx__{idx}': arr.astype(np.float32) for idx, arr in enumerate(fx_each.values())}
+        _save_npz_atomic(af, compressed=True, meta=np.frombuffer(json.dumps(meta_obj, ensure_ascii=False).encode('utf-8'), dtype=np.uint8), **fx_arrays)
+    if len(_ADORN_MEM_CACHE) >= 16:
+        _ADORN_MEM_CACHE.clear()
+    _ADORN_MEM_CACHE[adorn_key] = (hits, fx_each, fx)
+
+    if hits: bufs['点缀'] = fx.copy()
+    stops = sc.d.get('停', [])
+    if stops:
+        gate(sc, bufs, N)
+        full = mixdown(sc, bufs, kicks) + 0
+    elif step3_dry_cache is not None:
+        out4, _, hall3 = step3_dry_cache
+        if '点缀' in bufs:
+            fx_x, fx_s = level(sc, '点缀', bufs['点缀'], kicks)
+            full = out4 + fx_x + hall3 + (hall(sc, fx_x * fx_s) if fx_s else 0)
+        else:
+            full = out4 + hall3
+    else:
+        full = mixdown(sc, bufs, kicks) + 0
+    step4_hash = _cache_hash({
+        'ver': CACHE_VER,
+        'step3': step3_hash,
+        'adorn': adorn_key,
+        '停': sc.d.get('停', []),
+        'mix_fx': sc.d.get('混音', {}).get('点缀'),
+        'fx_reverb': float(sc.d.get('点缀混响', .12)),
+        't0': sc.t0, 'bar': sc.bar,
+    })
+    if manifest.get('step4_hash') == step4_hash and (out / '4_点缀.wav').is_file():
+        R['步']['4'] = '4_点缀.wav'
+    else:
+        write(out / '4_点缀.wav', M(full, -16))
+        R['步']['4'] = '4_点缀.wav'
+        manifest['step4_hash'] = step4_hash
+        _save_manifest(cache_dir, manifest)
     print(f'4 点缀：{len(hits)} 下，{len(sc.d.get("停", []))} 处停 → {out / "4_点缀.wav"}')
-    R['步']['4'] = '4_点缀.wav'; R['到'] = 4
+    R['到'] = 4
     R['点缀'] = [[round(t, 4), nm] for t, nm in hits]
     R['停'] = [[sc.at(x['从']), sc.at(x['到']), x.get('留', [])] for x in sc.d.get('停', [])]
-    if upto < 5: return
+    if upto < 5:
+        _cleanup_cache(cache_dir)
+        return
 
     # 5 成品
+    emit_progress(5, 5, '5/5 母带')
     end = int((sc.t0 + sc.total_bars * sc.bar + float(sc.d.get('尾巴秒', 1.5))) * SR)
     y = M(full[:end], float(sc.d.get('响度', -14)))
     write(out / '成品.wav', y)
     st = out / '分轨'; st.mkdir(exist_ok=True)
+    prev_stems = manifest.get('stems', {})
+    new_stems = {}
     for k, x in bufs.items():
-        sf.write(st / f'{k}.wav', x[:end].astype(np.float32), SR, subtype='FLOAT')
+        shash = _cache_hash({'ver': CACHE_VER, 'dry': layer_dry_hashes.get(k, adorn_key), '停': sc.d.get('停', []), 't0': sc.t0, 'bar': sc.bar, 'end': end})
+        new_stems[k] = shash
+        sf_path = st / f'{k}.wav'
+        if prev_stems.get(k) == shash and sf_path.is_file():
+            continue
+        _write_wav_atomic(sf_path, x[:end].astype(np.float32), subtype='FLOAT', clip=False)
+    for f in st.glob('*.wav'):
+        if f.stem not in bufs:
+            f.unlink(missing_ok=True)
+    manifest['stems'] = new_stems
+    _save_manifest(cache_dir, manifest)
+
     # 窗口里单听：每层、层里每个乐器各一个文件，都是放进混音时的音量（同一个缩放），窗口挑几个就加几个，再加混响
     lis = out / '听'; lis.mkdir(exist_ok=True)
-    for f in lis.glob('*.wav'): f.unlink()
-    each = {}                                            # 名 → (层, 声音)
-    for L in sc.layers:
-        if L['名'] in bufs:
-            for nm, x in parts(sc, L, lane_bufs.get(L['名']), bufs[L['名']], N).items(): each[nm] = (L['名'], x)
-    if '点缀' in bufs:
-        sub = {f'点缀·{k}': x for k, x in fx_each.items()}
-        gate(sc, sub, N, layer=lambda _: '点缀')
-        for nm, x in (sub.items() if len(sub) > 1 else [('点缀', bufs['点缀'])]): each[nm] = ('点缀', x)
-    lv = {nm: level(sc, k, x[:end], kicks) for nm, (k, x) in each.items()}
-    pk = max(float(np.abs(x).max()) for x, s in lv.values()) or 1
-    R['听'] = {}; R['声部'] = []
-    for i, (nm, (x, s)) in enumerate(lv.items()):
-        sf.write(lis / f'{i:02d}.wav', x / pk * .9, SR, subtype='PCM_16')
-        R['听'][nm] = f'听/{i:02d}.wav'
-        R['声部'].append({'名': nm, '层': each[nm][0], '乐器': nm.split('·', 1)[1] if '·' in nm else None, '送': round(s, 3), '有': bool(np.abs(x).max() > 0)})
+    listen_hash = _cache_hash({
+        'ver': CACHE_VER,
+        'parts': [(L['名'], layer_dry_hashes[L['名']], L.get('让底鼓'), L.get('混响'), L.get('贝斯'), L['kind']) for L in sc.layers if L['名'] in bufs],
+        'adorn': adorn_key if '点缀' in bufs else None,
+        'stops': sc.d.get('停', []),
+        'mix': {k: sc.d.get('混音', {}).get(k) for k in [*sc.names, '点缀']},
+        'fx_reverb': float(sc.d.get('点缀混响', .12)),
+        'kicks': [round(k, 6) for k in kicks],
+        't0': sc.t0, 'bar': sc.bar, 'end': end,
+    })
+    prev_listen = manifest.get('listen_meta')
+    if (manifest.get('listen_hash') == listen_hash and isinstance(prev_listen, dict)
+            and all((out / p).is_file() for p in prev_listen.get('听', {}).values())):
+        R['听'] = dict(prev_listen['听'])
+        R['声部'] = list(prev_listen['声部'])
+    else:
+        each = {}                                            # 名 → (层, 声音)
+        for L in sc.layers:
+            if L['名'] in bufs:
+                for nm, x in parts(sc, L, lane_bufs.get(L['名']), bufs[L['名']], N).items(): each[nm] = (L['名'], x)
+        if '点缀' in bufs:
+            sub = {f'点缀·{k}': x for k, x in fx_each.items()}
+            gate(sc, sub, N, layer=lambda _: '点缀')
+            for nm, x in (sub.items() if len(sub) > 1 else [('点缀', bufs['点缀'])]): each[nm] = ('点缀', x)
+        lv = {nm: level(sc, k, x[:end], kicks) for nm, (k, x) in each.items()}
+        pk = (max(float(np.abs(x).max()) for x, s in lv.values()) if lv else 0.0) or 1.0
+        R['听'] = {}; R['声部'] = []
+        written_lis = set()
+        from concurrent.futures import ThreadPoolExecutor
+        def _write_listen(item):
+            i, nm, x = item
+            fn = f'{i:02d}.wav'
+            _write_wav_atomic(lis / fn, x / pk * .9, subtype='PCM_16', clip=True)
+            return fn
+        items = [(i, nm, x) for i, (nm, (x, s)) in enumerate(lv.items())]
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(items)))) as ex:
+            fns = list(ex.map(_write_listen, items))
+        for fn, (nm, (x, s)) in zip(fns, lv.items()):
+            written_lis.add(fn)
+            R['听'][nm] = f'听/{fn}'
+            R['声部'].append({'名': nm, '层': each[nm][0], '乐器': nm.split('·', 1)[1] if '·' in nm else None, '送': round(s, 3), '有': bool(np.abs(x).max() > 0)})
+        for f in lis.glob('*.wav'):
+            if f.name not in written_lis:
+                f.unlink(missing_ok=True)
+        manifest['listen_hash'] = listen_hash
+        manifest['listen_meta'] = {'听': R['听'], '声部': R['声部']}
+        _save_manifest(cache_dir, manifest)
     R['混响秒'] = float(sc.d.get('混响秒', .3))
     print(f'5 成品：{out / "成品.wav"}（分轨在 {st}）')
     R['步']['5'] = '成品.wav'; R['到'] = 5; R['时长'] = round(end / SR, 3)
     R['对点'] = sync_check(sc, y, ev, hits) or []
     R['每段响'] = shape(sc, y)
+    _cleanup_cache(cache_dir)
     if sc.d.get('画面'):
         v = (sc.path.parent / sc.d['画面']).resolve()
-        vlen = float(re.search(r'Duration: (\d+):(\d+):([\d.]+)', subprocess.run([str(FF), '-i', str(v)], capture_output=True, text=True, errors='replace').stderr).group(3)) if FF.exists() else None
+        m = re.search(r'Duration: (\d+):(\d+):([\d.]+)', subprocess.run([str(FF), '-i', str(v)], capture_output=True, text=True, errors='replace').stderr) if FF.exists() else None
+        vlen = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else None
         if vlen:
             e = env_db(y); k = int(vlen / .005)
             tail = e[max(0, k - 20):k].max() - e.max() if k < len(e) else -99
@@ -568,8 +1167,7 @@ def sync_check(sc, y, ev, hits):
 
 def shape(sc, y):
     """每段多响（LUFS），看起伏"""
-    import pyloudnorm as pyln
-    met = pyln.Meter(SR, block_size=.4); b = 0; got = []
+    met = _meter(SR, block_size=.4); b = 0; got = []
     print('每段多响（LUFS，整首 -14）：')
     for s in sc.sections:
         a, z = int(sc.at(f'{b + 1}.1') * SR), int(sc.at(f'{b + int(s["小节"]) + 1}.1') * SR); b += int(s['小节'])
