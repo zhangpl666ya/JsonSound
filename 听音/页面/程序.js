@@ -76,3 +76,71 @@ if (host) {
   addEventListener('dragover', e => e.preventDefault());
   addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) { runLeave(); host.postMessageWithAdditionalObjects('drop', e.dataTransfer.files); } });
 }
+
+/** 快捷键面板：按 ? 打开、Esc 或点空白关掉。groups: [[分组名, [[说明, '键+键'], …]], …] */
+export function keysHelp(groups, anchor) {
+  const open = () => {
+    if (document.getElementById('keysHelp')) return;
+    const back = document.createElement('div');
+    back.id = 'keysHelp';
+    back.setAttribute('role', 'dialog');
+    back.setAttribute('aria-modal', 'true');
+    back.setAttribute('aria-label', '快捷键');
+    const box = document.createElement('div');
+    box.className = 'keys-card';
+    const head = document.createElement('div');
+    head.className = 'keys-head';
+    const t = document.createElement('b'); t.textContent = '快捷键';
+    const x = document.createElement('button'); x.textContent = '×'; x.setAttribute('aria-label', '关闭快捷键面板');
+    head.append(t, x);
+    box.append(head);
+    for (const [name, rows] of groups) {
+      const h = document.createElement('h3'); h.textContent = name; box.append(h);
+      for (const [what, keys] of rows) {
+        const row = document.createElement('div'); row.className = 'keys-row';
+        const a = document.createElement('span'); a.textContent = what;
+        const b = document.createElement('span');
+        for (const k of keys.split(' / ')) {
+          if (b.childNodes.length) b.append(document.createTextNode(' / '));
+          k.split('+').forEach((part, i) => {
+            if (i) b.append(document.createTextNode('+'));
+            const kb = document.createElement('kbd'); kb.textContent = part; b.append(kb);
+          });
+        }
+        row.append(a, b); box.append(row);
+      }
+    }
+    const foot = document.createElement('div'); foot.className = 'keys-foot'; foot.textContent = '随时按 ? 再看一次';
+    box.append(foot);
+    back.append(box);
+    const prev = document.activeElement;
+    const close = () => { back.remove(); removeEventListener('keydown', onKey, true); prev?.focus?.(); };
+    // 面板开着时，键盘只管关面板，不让空格等漏到底下去播放
+    const onKey = e => {
+      if (e.key === 'Tab') return;
+      e.stopPropagation();
+      if (['Escape', '?', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); close(); }
+    };
+    back.onpointerdown = e => { if (e.target === back) close(); };
+    x.onclick = close;
+    addEventListener('keydown', onKey, true);
+    document.body.append(back);
+    x.focus();
+  };
+  addEventListener('keydown', e => {
+    const tag = e.target?.tagName;
+    if (/INPUT|SELECT|TEXTAREA/.test(tag) || e.target?.isContentEditable) return;
+    if (e.key === '?' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); open(); }
+  });
+  if (anchor) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'keys-btn';
+    btn.textContent = '?';
+    btn.title = '快捷键（?）';
+    btn.setAttribute('aria-label', '查看快捷键');
+    btn.onclick = open;
+    anchor.append(btn);
+  }
+  return open;
+}

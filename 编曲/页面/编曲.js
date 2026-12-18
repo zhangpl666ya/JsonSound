@@ -1,4 +1,4 @@
-import { busy, card, onLeave, showError, timeSig } from '/共用/程序.js';
+import { busy, card, keysHelp, onLeave, showError, timeSig } from '/共用/程序.js';
 import {
   BASE_SOLO_BUS_CALIBRATION,
   computePartGain,
@@ -1528,6 +1528,12 @@ addEventListener('keydown', e => {
     }
   }
 });
+
+keysHelp([
+  ['播放', [['播放 / 停', '空格'], ['上一小节 / 下一小节', '← / →'], ['关闭放大镜、弹窗', 'Esc']]],
+  ['编曲表', [['缩放时间轴', 'Ctrl+滚轮'], ['左右平移', 'Shift+滚轮'], ['框选区间（循环＋留言）', 'Shift+拖'], ['只挪视窗不挪播放线', 'Alt+拖'], ['放大看音符', '双击'], ['循环该段', '双击段落名']]],
+  ['文件', [['打开别的工程', 'Ctrl+O'], ['发送留言', 'Enter'], ['查看快捷键', '?']]],
+], $('side'));
 
 // ── 留言（支持单点 & 区间 + 快捷词）──
 function setNoteRange(a, b, layer) {

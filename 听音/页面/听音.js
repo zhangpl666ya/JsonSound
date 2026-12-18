@@ -1,4 +1,4 @@
-import { busy, card, onLeave, showError, timeSig } from './程序.js';
+import { busy, card, keysHelp, onLeave, showError, timeSig } from './程序.js';
 const $ = id => document.getElementById(id), key = new URLSearchParams(location.search).get('k'), api = p => `/${p}${p.includes('?') ? '' : '?'}k=${key}`;
 const INK = '#111827', RED = '#dc2626', BLUE = '#2563eb', TOP = '#7c3aed', ICON = { play: '<svg viewBox="0 0 24 24"><path d="M7 4.500v15l13-7.500z"/></svg>', stop: '<svg viewBox="0 0 24 24"><path d="M6 5h4.500v14H6zM13.500 5H18v14h-4.500z"/></svg>' };
 const aliveEs = new EventSource(api('alive'));
@@ -936,6 +936,11 @@ async function main() {
     e.preventDefault(); const t = now(), i = bars.findLastIndex(b => b.起 <= t + .02); const k = d > 0 ? i + 1 : t - (bars[i]?.起 ?? 0) > .4 ? i : i - 1; if (bars[k]) seek(bars[k].起);
   };
   new ResizeObserver(size).observe(zoom); onresize = size;
+  keysHelp([
+    ['播放', [['播放 / 暂停', '空格'], ['上一小节 / 下一小节', '← / →'], ['标记高潮开始、结束', 'G']]],
+    ['看图', [['放大 / 缩小细节', '滚轮'], ['前后挪动', 'Shift+滚轮'], ['拖动定位', '按住拖']]],
+    ['文件', [['打开别的歌', 'Ctrl+O'], ['查看快捷键', '?']]],
+  ], $('side'));
   size(); $('play').focus();
   const pic = document.createElement('canvas'), k = base.height / M.h; pic.width = 900; pic.height = 112;   // 列表里的封面：整首歌那条图
   pic.getContext('2d').drawImage(base, 0, 0, base.width, (M.h - 18) * k, 0, 0, 900, 112);

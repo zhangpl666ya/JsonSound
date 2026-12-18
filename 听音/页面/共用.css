@@ -217,3 +217,84 @@ button.home:hover { color: var(--ink); }
 }
 *:hover::-webkit-scrollbar-thumb { background-color: rgba(17, 24, 39, 0.16); }
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(17, 24, 39, 0.34) !important; }
+
+/* ── 交互细节：按下回弹、加载转圈、提示条滑入 ── */
+button:not(:disabled):active { transform: scale(0.97); }
+button.round:not(:disabled):active { transform: scale(0.93); }
+button { transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 90ms ease; }
+
+#wait:not(.bad)::before {
+  content: '';
+  width: 26px;
+  height: 26px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  border: 2.5px solid #d6dde5;
+  border-top-color: var(--ink);
+  animation: jt-spin .8s linear infinite;
+}
+#wait.bad .wait-card { animation: jt-pop .22s cubic-bezier(.2, .9, .3, 1.2) both; }
+@keyframes jt-spin { to { transform: rotate(360deg); } }
+@keyframes jt-pop { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes jt-fade { from { opacity: 0; } to { opacity: 1; } }
+
+#say { transition: opacity 160ms ease, transform 200ms cubic-bezier(.2, .9, .3, 1); }
+#say:empty { transform: translate(-50%, 8px); }
+
+/* ── 快捷键面板（按 ? 打开） ── */
+.keys-btn {
+  width: 32px;
+  padding: 0;
+  font-weight: 700;
+  color: var(--ink3);
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.keys-btn:hover { color: var(--ink); border-color: var(--line-strong); }
+#keysHelp {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(3px);
+  animation: jt-fade .14s ease both;
+}
+#keysHelp .keys-card {
+  width: min(460px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
+  padding: 18px 20px 16px;
+  animation: jt-pop .2s cubic-bezier(.2, .9, .3, 1.1) both;
+}
+#keysHelp .keys-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+#keysHelp .keys-head b { font-size: 15px; }
+#keysHelp .keys-head button { width: 30px; padding: 0; font-size: 16px; color: var(--ink3); }
+#keysHelp h3 { margin: 12px 0 4px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; color: var(--ink3); }
+#keysHelp .keys-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 5px 0; border-bottom: 1px solid #f1f3f5; font-size: 13px; color: var(--ink2); }
+#keysHelp .keys-row:last-child { border-bottom: 0; }
+#keysHelp .keys-row span:last-child { display: inline-flex; gap: 4px; flex: none; }
+#keysHelp kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  background: var(--surface);
+  font: 600 11.5px/1 var(--font-sans);
+  color: var(--ink);
+}
+#keysHelp .keys-foot { margin-top: 12px; font-size: 12px; color: var(--ink3); text-align: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+  #wait:not(.bad)::before { animation: jt-spin 1.6s linear infinite !important; }
+}

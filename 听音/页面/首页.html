@@ -275,12 +275,21 @@
     width: 100%;
     height: 100%;
     display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, #f8fafc, #eef2f6);
-    color: #5b6570;
-    font-size: 12.5px;
+    align-items: end;
+    justify-items: center;
+    padding-bottom: 10px;
+    /* 示意的几条编曲轨：淡色色块，提示“打开后这里是编曲图” */
+    background:
+      linear-gradient(90deg, transparent 0 8%, rgba(220, 38, 38, .13) 8% 46%, transparent 46% 50%, rgba(220, 38, 38, .13) 50% 92%, transparent 92%) 0 16% / 100% 12% no-repeat,
+      linear-gradient(90deg, transparent 0 8%, rgba(100, 116, 139, .16) 8% 92%, transparent 92%) 0 34% / 100% 12% no-repeat,
+      linear-gradient(90deg, transparent 0 30%, rgba(37, 99, 235, .13) 30% 92%, transparent 92%) 0 52% / 100% 12% no-repeat,
+      linear-gradient(90deg, transparent 0 8%, rgba(217, 119, 6, .15) 8% 30%, transparent 30% 50%, rgba(217, 119, 6, .15) 50% 92%, transparent 92%) 0 70% / 100% 12% no-repeat,
+      linear-gradient(135deg, #f8fafc, #eef2f6);
+    color: #8a96a3;
+    font-size: 11.5px;
     font-weight: 500;
   }
+  .gone .arr .picEmpty, .arr .gone .picEmpty { filter: grayscale(1); }
 
   /* 听音卡片：精致横向声波条卡片 */
   .song #list {
@@ -308,6 +317,52 @@
     object-fit: fill;
     display: block;
   }
+
+  /* 还没有封面时：一条淡淡的示意声波，而不是一行字 */
+  .song .picEmpty {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 6px;
+    font-size: 0;
+    background:
+      repeating-linear-gradient(90deg, transparent 0 3px, #f8fafc 3px 6px),
+      radial-gradient(60% 46% at 30% 50%, #cfd8e3 0 60%, transparent 61%),
+      radial-gradient(40% 34% at 68% 50%, #d9e0e8 0 60%, transparent 61%),
+      linear-gradient(#e6ebf1, #e6ebf1) center / 100% 2px no-repeat;
+  }
+  .song .picEmpty::after {
+    content: '打开后生成声波';
+    position: absolute;
+    right: 6px;
+    bottom: 2px;
+    font-size: 11px;
+    color: #8a96a3;
+  }
+  .gone .picEmpty { filter: grayscale(1); }
+
+  /* 列表进场：一张张轻轻浮上来 */
+  #list .one { animation: cardIn .28s cubic-bezier(.2, .9, .3, 1) both; animation-delay: calc(min(var(--i, 0), 12) * 28ms); }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .go:not(:disabled):active { transform: translateY(-1px) scale(.995); }
+  .go:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-color: rgba(29, 99, 235, 0.45); }
+  .searchWrap kbd {
+    position: absolute;
+    right: 9px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    display: grid;
+    place-items: center;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: #94a3b8;
+    font: 600 11px/1 var(--sans);
+    pointer-events: none;
+  }
+  #q:focus + kbd, #q:not(:placeholder-shown) + kbd { display: none; }
+  @media (prefers-reduced-motion: reduce) { #list .one { animation: none; } }
 
   /* 空状态 */
   #none {
@@ -386,7 +441,7 @@
     <div class="tools">
       <div class="searchWrap">
         <svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.74 13.31l4.22 4.22 1.41-1.41-4.22-4.22A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/></svg>
-        <input id="q" type="search" placeholder="筛选最近打开…">
+        <input id="q" type="search" placeholder="筛选最近打开…"><kbd title="按 / 快速筛选">/</kbd>
       </div>
       <button id="pick"></button>
     </div>
@@ -434,6 +489,35 @@
   addEventListener('keydown', e => {
     if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); say({ 选: cur }); }
     if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
+    // Esc：先清空筛选，再离开筛选框
+    if (e.key === 'Escape' && document.activeElement === $('q')) {
+      e.preventDefault();
+      if ($('q').value) { $('q').value = ''; render(); } else $('q').blur();
+    }
+    // ↑ / ↓ 在卡片间移动，回车打开；筛选框里按 ↓ 直接跳到第一张
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const cards = [...document.querySelectorAll('#list .go:not(:disabled)')];
+      if (!cards.length) return;
+      const i = cards.indexOf(document.activeElement);
+      if (i < 0 && document.activeElement === $('q') && e.key === 'ArrowUp') return;
+      e.preventDefault();
+      const grid = document.body.className === 'arr';
+      let step = e.key === 'ArrowDown' ? 1 : -1;
+      if (grid && i >= 0) {   // 编曲是多列网格：上下按整行跳
+        const top = cards[i].getBoundingClientRect().top;
+        const perRow = cards.filter(c => Math.abs(c.getBoundingClientRect().top - top) < 4).length || 1;
+        step *= perRow;
+      }
+      const next = i < 0 ? cards[0] : cards[Math.max(0, Math.min(cards.length - 1, i + step))];
+      next.focus(); next.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    if (document.body.className === 'arr' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const cards = [...document.querySelectorAll('#list .go:not(:disabled)')];
+      const i = cards.indexOf(document.activeElement);
+      if (i < 0) return;
+      e.preventDefault();
+      cards[Math.max(0, Math.min(cards.length - 1, i + (e.key === 'ArrowRight' ? 1 : -1)))].focus();
+    }
   });
 
   let dragDepth = 0;
@@ -445,6 +529,7 @@
     if (e.dataTransfer.files.length) host.postMessageWithAdditionalObjects('drop', e.dataTransfer.files);
   });
 
+  let lastRendered = '';
   function render() {
     cur = state.当前 === '编曲' ? '编曲' : '听音';
     const arr = cur === '编曲';
@@ -507,6 +592,11 @@
       one.append(go, drop);
       return one;
     }));
+    // 只有换了标签或筛选结果时才播进场动画，后台刷新列表时不闪
+    const sig = `${cur}|${list.map(x => x.路径).join('|')}`;
+    const fresh = sig !== lastRendered;
+    lastRendered = sig;
+    [...$('list').children].forEach((n, i) => { if (fresh) n.style.setProperty('--i', i); else n.style.animation = 'none'; });
   }
 
   host.addEventListener('message', e => {
