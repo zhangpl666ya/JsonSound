@@ -679,7 +679,7 @@ def look(a):
     pics = draw(out / f'{src.stem}.谱.png', bars, B, freq, ts, acc)
     if got:
         pics.append(draw_layers(out / f'{src.stem}.层.png', bars, got))
-    print(f'{src.name}  {song['时长']:.1f} 秒  约 {60 * meter / unit:.0f} 拍/分  每小节 {meter} 拍（{unit:.2f} 秒）  共 {len(bars)} 小节')
+    print(f'{src.name}  {song["时长"]:.1f} 秒  约 {60 * meter / unit:.0f} 拍/分  每小节 {meter} 拍（{unit:.2f} 秒）  共 {len(bars)} 小节')
     if '提醒' in song:
         print(f'!! {song["提醒"]}（{len(doubt)}/{len(bars)} 小节不放心）。换一首，或请人听一遍再用')
     names = [x['名'] for x in got or [] if not x['属于']]
