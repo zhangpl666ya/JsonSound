@@ -21,7 +21,11 @@ const send = async (p, method, body) => {
   return t ? JSON.parse(t) : null;
 };
 let lastSay = '';
-const say = t => { const v = t ?? ''; if (v === lastSay) return; lastSay = v; $('say').textContent = v; };
+let sayTimer = 0;
+const say = t => {                    // 停一会儿自己消失；同一句再说一次就重新计时
+  const v = t ?? ''; clearTimeout(sayTimer); if (v) sayTimer = setTimeout(() => say(''), 6000);
+  if (v === lastSay) return; lastSay = v; $('say').textContent = v;
+};
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 
 // ── 角色配色（与 听音 统一）──
@@ -436,7 +440,8 @@ async function refresh() {
   const outChanged = s.出版 !== ver.出;
   ver = { 谱: s.谱版, 出: s.出版 };
   if (!s.谱) {
-    showError('编曲谱打不开', s.错 || '谱文件格式有误，请检查编曲.json。', '编曲');
+    if (V) return;                       // AI 正改到一半、谱暂时有错：留着上一版的画面和声音，状态栏说哪里错
+    showError('编曲谱打不开', s.谱错 || s.错 || '谱文件格式有误，请检查编曲.json。', '编曲');
     return;
   }
   V = s.谱; R = s.结果;
@@ -499,6 +504,7 @@ function showState(s) {
   const busyNow = !!(s.正在 || p?.busy);
   syncBusy(busyNow);
   const st = $('state');
+  st.title = s.谱错 || s.错 || '';
   const cancelBtn = $('cancelRender');
   if (cancelBtn) cancelBtn.hidden = !busyNow;
   $('genStems').hidden = !R?.缺分轨 || busyNow;
@@ -506,10 +512,10 @@ function showState(s) {
     sseCancelledState = false;
     st.className = 'busy';
     st.textContent = p?.label ? `重渲中 ${p.label}…` : '后台重出中…（旧音频可继续听）';
-  } else if (s.错) {
+  } else if (s.谱错 || s.错) {
     sseCancelledState = false;
     st.className = 'bad';
-    st.textContent = `出声出错：${s.错}`;
+    st.textContent = s.谱错 ? `谱有错 ${s.谱错}` : `出声出错：${s.错}`;
   } else if (p?.cancelled || sseCancelledState) {
     st.className = 'quiet';
     st.textContent = '已取消重渲';
@@ -664,7 +670,8 @@ function openDrumInstPopover(anchorBtn, L) {
     row.append(el('span', '', lane));
     const sel = el('select');
     for (const opt of drumOpts) {
-      const o = el('option', '', opt.名);
+      const o = el('option', '', opt.名 + (opt.有 === false ? '（没装）' : ''));
+      o.disabled = opt.有 === false && opt.名 !== curInst;
       o.value = opt.名;
       o.title = opt.说;
       sel.append(o);
@@ -707,7 +714,8 @@ function buildNames() {
       sel.title = `${L.说}（可直接切换音色）`;
       sel.setAttribute('aria-label', `${L.名} 音色`);
       for (const item of instCatalog.filter(x => x.类 === L.类)) {
-        const o = el('option', '', item.名);
+        const o = el('option', '', item.名 + (item.有 === false ? '（没装）' : ''));
+        o.disabled = item.有 === false && item.名 !== L.乐器;
         o.value = item.名;
         o.title = item.说;
         sel.append(o);
@@ -1561,7 +1569,7 @@ function buildNotes() {
     c.onclick = () => { seek(m.秒, false); ensureVisible(m.秒); drawAll(); };
     const x = el('button', '', '×');
     x.title = '删掉这条留言';
-    x.onclick = async ev => { ev.stopPropagation(); try { await send('unnote', 'PUT', { 第: i }); } catch (e) { say(e.message); } };
+    x.onclick = async ev => { ev.stopPropagation(); try { await send('unnote', 'PUT', { 第: i, 在: m.在, 话: m.话 }); } catch (e) { say(e.message); } };
     c.title = `${m.时 ?? ''} 留的（点一下跳转）。AI 改完会删掉`;
     c.append(x); return c;
   }));

@@ -250,7 +250,7 @@ def enroll(a):
         else:                                                           # 没有桌面窗口：同一个页面用浏览器看
             log = p.parent / d.get('出', '出') / '窗口.log'; log.parent.mkdir(exist_ok=True)
             with open(log, 'wb') as w:
-                proc = subprocess.Popen([sys.executable, '-X', 'utf8', str(HERE / '界面.py'), str(p)], stdout=w, stderr=w, stdin=subprocess.DEVNULL,
+                proc = subprocess.Popen([sys.executable, '-X', 'utf8', str(HERE / '界面.py'), str(p)], stdout=w, stderr=w, stdin=subprocess.DEVNULL, env={**os.environ, 'JSONSOUND_WAIT': '3600'},
                                         creationflags=flags, **({} if os.name == 'nt' else {'start_new_session': True}))
             url = ''
             for _ in range(150):
@@ -258,7 +258,7 @@ def enroll(a):
                 if url or proc.poll() is not None: break
                 time.sleep(.2)
             if not url: raise Stop(BROKE, f'窗口没起来，看 {log}')
-            print(f'在浏览器里打开：{url}'); got['网址'] = url
+            print(f'在浏览器里打开（一小时内有效，关掉页面就退出）：{url}'); got['网址'] = url
     return got
 
 

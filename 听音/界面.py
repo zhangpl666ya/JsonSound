@@ -124,7 +124,7 @@ class Steps:
 
 def serve(routes, folders, watch=None, stay=8, bus=None):
     """routes：{'GET /x': f(请求体, 参数) → Path | (类型, bytes) | 能变 json 的}；folders：{'/前缀/': 文件夹}，能直接取的文件；watch：它变了就告诉页面"""
-    state = {'open': 0, 'left': time.time() + 60}
+    state = {'open': 0, 'left': time.time() + float(os.environ.get('JSONSOUND_WAIT') or 60)}      # 多久没人开就退；AI 把网址转给人时放长
 
     class H(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'

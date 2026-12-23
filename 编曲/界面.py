@@ -18,7 +18,7 @@ if __name__ == '__main__':
         sys.exit(e.msg)
 _spec = importlib.util.spec_from_file_location('听音界面', HERE.parent / '听音/界面.py')
 J = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(J)      # 听音的小服务：serve、KEY、stay_open，两个窗口一套
-import 查谱
+import 查谱, 音色包
 import 编曲 as B
 import 音色 as Y
 
@@ -38,8 +38,9 @@ sse_bus = J.SseBus()
 
 
 def instrument_catalog():
-    """从 音色.py 导出可用音色目录，供编曲界面选择。"""
-    return [{'名': k, '类': kd, '说': desc} for k, (kd, _, desc) in Y.INST.items()]
+    """从 音色.py 导出可用音色目录，供编曲界面选择。"有"：录音下载了没有"""
+    gone = set(音色包.lacking(Y.INST, 命令.bank))
+    return [{'名': k, '类': kd, '说': desc, '有': k not in gone} for k, (kd, _, desc) in Y.INST.items()]
 
 
 def find_jsoncut_exe():
@@ -474,17 +475,24 @@ def main():
                 write_score(d)
                 return
 
-    def wrong(e):
-        """画不出来时说清是哪个字段：和命令行"查"一样的话"""
-        d, bad = 查谱.read(score)
-        bad = bad or [x for x in 查谱.check(d, Y.INST, B.Q, score.parent) if x['级'] == '错']
-        return 查谱.line(bad[0]).split('  ', 1)[1] if bad else str(e)
+    checked = {'版': None, '错': ''}
+
+    def wrong(ver):
+        """谱现在有没有错，哪个字段：和命令行"查"同一套话。谱没变就不重查"""
+        if checked['版'] != ver:
+            try:
+                d, bad = 查谱.read(score)
+                bad = bad or [x for x in 查谱.check(d, Y.INST, B.Q, score.parent, 5 if d.get('段落') else 1) if x['级'] == '错']
+                checked.update(版=ver, 错=(查谱.line(bad[0]).split('  ', 1)[1] + (f'（共 {len(bad)} 处）' if len(bad) > 1 else '')) if bad else '')
+            except Exception as e:                                        # 正好写到一半：下次再查
+                return f'谱读不了：{e}'
+        return checked['错']
 
     def state(body, q):
         try:
             v, bad_ = view(score), ''
         except (SystemExit, Exception) as e:
-            v, bad_ = None, f'谱有错：{wrong(e)}'
+            v, bad_ = None, str(e)
         got = work.out / '结果.json'
         res = json.loads(got.read_text(encoding='utf-8')) if got.exists() else None
         if res is not None:
@@ -508,7 +516,8 @@ def main():
 
     def status(body, q):
         stamp = lambda p: p.stat().st_mtime_ns if p.exists() else 0
-        return {'谱版': stamp(score), '出版': stamp(work.out / '结果.json'), '正在': work.busy, '错': work.err, '记录': work.log, '进度': work.progress}
+        ver = stamp(score)
+        return {'谱版': ver, '谱错': wrong(ver), '出版': stamp(work.out / '结果.json'), '正在': work.busy, '错': work.err, '记录': work.log, '进度': work.progress}
 
     def toggle(body, q):
         """点一格：这段开着这层就关掉；关着就开，用这层离得最近的那段用的型（都没用过就用循环里的）"""
@@ -569,9 +578,13 @@ def main():
         x = json.loads(body); i = int(x['第'])
         def remove(d):
             notes = d.get('留言', [])
-            if not (0 <= i < len(notes)):
+            if '话' in x and not (0 <= i < len(notes) and notes[i].get('话') == x['话'] and notes[i].get('在') == x['在']):
+                i_ = next((j for j, n in enumerate(notes) if n.get('话') == x['话'] and n.get('在') == x['在']), -1)      # 点之前 AI 删过别的，位置挪了
+            else:
+                i_ = i
+            if not (0 <= i_ < len(notes)):
                 return False
-            notes.pop(i)
+            notes.pop(i_)
             if not notes:
                 d.pop('留言', None)
             return True
