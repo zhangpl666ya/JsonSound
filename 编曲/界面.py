@@ -10,8 +10,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import importlib.util
+import 命令
+if __name__ == '__main__':
+    try:
+        命令.ready(__file__)
+    except 命令.Stop as e:
+        sys.exit(e.msg)
 _spec = importlib.util.spec_from_file_location('听音界面', HERE.parent / '听音/界面.py')
 J = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(J)      # 听音的小服务：serve、KEY、stay_open，两个窗口一套
+import 查谱
 import 编曲 as B
 import 音色 as Y
 
@@ -26,12 +33,7 @@ def _repo_root():
     return Path(override).resolve() if override else HERE.parent
 
 
-def _env_dir():
-    override = os.environ.get('JSONSOUND_ENV_DIR')
-    return Path(override).resolve() if override else (_repo_root() / '环境')
-
-
-PY = Path(os.environ['JSONSOUND_ARR_PYTHON']).resolve() if os.environ.get('JSONSOUND_ARR_PYTHON') else (_env_dir() / '配乐/.venv/Scripts/python.exe')
+PY = 命令.env_python() or Path(sys.executable)
 sse_bus = J.SseBus()
 
 
@@ -84,7 +86,7 @@ def send_to_jsoncut(score_path, out_dir):
     """登记编曲并联动 JsonCut：优先调用运行中的 /api/jsonsound/import，否则启动 JsonCut.exe。"""
     score = Path(score_path).resolve()
     out_dir = Path(out_dir).resolve()
-    d = json.loads(score.read_text(encoding='utf-8'))
+    d = json.loads(score.read_text(encoding='utf-8-sig'))
     title = next((str(d[k]).strip() for k in ('名', '曲名', '标题') if isinstance(d.get(k), str) and str(d[k]).strip()), '') or score.parent.name
     layers_count = len(d.get('层') or [])
     bars_count = sum(int(s.get('小节', 0)) for s in (d.get('段落') or [])) or int((d.get('循环') or {}).get('小节', 0))
@@ -166,7 +168,7 @@ class Work:
     """谱一变就重新出声。正在出声时又变了，出完再出一遍"""
     def __init__(self, score, bus=None):
         self.score = Path(score).resolve()
-        self.out = self.score.parent / json.loads(self.score.read_text(encoding='utf-8')).get('出', '出')
+        self.out = self.score.parent / (查谱.read(self.score)[0] or {}).get('出', '出')      # 谱写坏了窗口也要能开，好告诉人哪里坏
         self.bus = bus if bus is not None else sse_bus
         self.lock = threading.Lock()
         self.busy = False
@@ -253,7 +255,7 @@ class Work:
             run_exc = None
             proc = None
             try:
-                d = json.loads(self.score.read_text(encoding='utf-8'))
+                d = json.loads(self.score.read_text(encoding='utf-8-sig'))
                 upto = 5 if d.get('段落') else 1
                 env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONUNBUFFERED': '1'}
                 proc = subprocess.Popen(
@@ -340,7 +342,7 @@ class Work:
     def sound(self):
         """谱里和声音有关的部分（留言不算：只留言不用重新出声）"""
         try:
-            d = json.loads(self.score.read_text(encoding='utf-8'))
+            d = json.loads(self.score.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             return None
         d.pop('留言', None)
@@ -372,7 +374,7 @@ class Work:
 
 def view(score):
     """谱读成窗口好画的样子"""
-    d = json.loads(score.read_text(encoding='utf-8'))
+    d = json.loads(score.read_text(encoding='utf-8-sig'))
     sc = B.Score(score)
     mix = d.get('混音', {})
     layers = []
@@ -414,7 +416,7 @@ def view(score):
     pts = d.get('对点')
     if isinstance(pts, str):
         try:
-            pts = json.loads((score.parent / pts).read_text(encoding='utf-8'))
+            pts = json.loads((score.parent / pts).read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             pts = []
     marks = [{'秒': float(p['秒']) if '秒' in p else sc.at(p['在']), '轻重': p.get('轻重', ''), '动作': p.get('动作', '')} for p in pts or []]
@@ -438,7 +440,7 @@ def main():
     score_lock = threading.Lock()
 
     def load():
-        return json.loads(score.read_text(encoding='utf-8'))
+        return json.loads(score.read_text(encoding='utf-8-sig'))
 
     def write_score(d):
         tmp = score.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
@@ -472,13 +474,17 @@ def main():
                 write_score(d)
                 return
 
+    def wrong(e):
+        """画不出来时说清是哪个字段：和命令行"查"一样的话"""
+        d, bad = 查谱.read(score)
+        bad = bad or [x for x in 查谱.check(d, Y.INST, B.Q, score.parent) if x['级'] == '错']
+        return 查谱.line(bad[0]).split('  ', 1)[1] if bad else str(e)
+
     def state(body, q):
         try:
             v, bad_ = view(score), ''
-        except SystemExit as e:
-            v, bad_ = None, f'谱有错：{e.code}'
-        except Exception as e:
-            v, bad_ = None, f'谱读不了：{e}'
+        except (SystemExit, Exception) as e:
+            v, bad_ = None, f'谱有错：{wrong(e)}'
         got = work.out / '结果.json'
         res = json.loads(got.read_text(encoding='utf-8')) if got.exists() else None
         if res is not None:
@@ -580,7 +586,7 @@ def main():
             snap = old[-1]
             raw = snap.read_bytes()
             try:
-                prev = json.loads(raw.decode('utf-8'))
+                prev = json.loads(raw.decode('utf-8-sig'))
                 cur = load()
                 if cur.get('留言'):
                     prev['留言'] = cur['留言']

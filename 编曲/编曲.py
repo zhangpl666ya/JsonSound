@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """编曲：照音乐人写歌的先后，一步一步把曲子堆起来。给 AI 用（AI 写谱，主人一层一层听）。
-    ../环境/配乐/.venv/Scripts/python.exe 编曲.py 做 编曲.json [--到 1|2|3|4|5]
-    …编曲.py 音色                         列出能用的音色
+    python 编曲/编曲.py 做 编曲.json [--到 1|2|3|4|5] [--json]
+    其他命令（新、查、留言、音色、装音色、登记）和退出码见 命令.py，或 python 编曲/编曲.py --help
 先后（为什么这样排：../资料/编曲_写歌的先后和编曲表.md）：
   1 循环    最满的那几小节（多半是副歌），照"层"写的顺序一层一层加，每加一层出一个文件
   2 旋律    主旋律＋和弦铺满整首，听旋律站不站得住
@@ -10,7 +10,11 @@
   5 成品    混音、响度到 -14 LUFS，有画面就封进去
 谱的写法见同文件夹 说明.md。
 """
-import hashlib, json, math, os, re, shutil, subprocess, sys, time
+import sys
+if __name__ == '__main__':          # 命令行先走这里：还没装依赖时也能说清楚缺什么
+    import 命令
+    sys.exit(命令.main(__file__))
+import contextlib, hashlib, json, math, os, re, shutil, subprocess, time
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -59,7 +63,7 @@ def die(msg):
 class Score:
     def __init__(self, path):
         self.path = Path(path).resolve()
-        d = json.loads(self.path.read_text(encoding='utf-8'))
+        d = json.loads(self.path.read_text(encoding='utf-8-sig'))
         self.d = d
         self.bpm = float(d.get('速度') or die('谱里缺"速度"'))
         self.beats = int(d.get('每小节拍', 4))
@@ -628,11 +632,36 @@ def write(path, x):
     _write_wav_atomic(path, x, subtype='PCM_24', clip=True)
 
 
+@contextlib.contextmanager
+def alone(out):
+    """同一个"出"文件夹一次只让一个进程写：窗口自动重出时 AI 也在跑"做"，不排队会互删临时文件。进程死了锁自己放开"""
+    with open(out / '.锁', 'a+b') as f:
+        if os.name == 'nt':
+            import msvcrt
+            def grab(): f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            def grab(): fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        told = False
+        while True:
+            try:
+                grab(); break
+            except OSError:
+                if not told: told = True; print('另一个正在出这首，等它出完', file=sys.stderr, flush=True)
+                time.sleep(.2)
+        yield
+
+
 def do(a):
     """做，并把窗口要看的写进 出/结果.json（做到哪步、每步的文件、每层的音在哪、对点结果）"""
     sc = Score(a.谱)
     out = sc.path.parent / sc.d.get('出', '出')
     out.mkdir(exist_ok=True)
+    with alone(out):
+        _make(a, Score(a.谱), out)                             # 排到了再读谱：等的时候可能又改过
+
+
+def _make(a, sc, out):
     R = {'做于': time.time(), '到': 0, '步': {}, '事件': {}, '点缀': [], '停': [], '对点': [], '每段响': [], '提醒': []}
     try:
         _do(a, sc, out, R)
@@ -1139,7 +1168,7 @@ def sync_check(sc, y, ev, hits):
     """对点：画面上每个"重""中"的动作，那一刻曲子里有没有一下、变响了多少"""
     spec = sc.d.get('对点')
     if not spec: return
-    pts = json.loads((sc.path.parent / spec).read_text(encoding='utf-8')) if isinstance(spec, str) else spec
+    pts = json.loads((sc.path.parent / spec).read_text(encoding='utf-8-sig')) if isinstance(spec, str) else spec
     e = env_db(y); hop = .005
     e = np.maximum(e, e.max() - 50)                       # 前面完全没声时只算到 50 dB，不然变响会是一百多
     onsets = sorted([(t, k) for k, xs in ev.items() for t, *_ in xs] + [(t, '点缀:' + nm) for t, nm in hits])
@@ -1177,18 +1206,3 @@ def shape(sc, y):
         got.append([s.get('名', ''), round(float(L), 1) if np.isfinite(L) else None])
     return got
 
-
-def voices(a):
-    for kind in ('音', '和弦', '鼓'):
-        print(f'【{kind}】')
-        for k, (kd, f, d) in Y.INST.items():
-            if kd == kind: print(f'  {k:8s} {d}')
-
-
-if __name__ == '__main__':
-    import argparse
-    sys.stdout.reconfigure(encoding='utf-8')
-    ap = argparse.ArgumentParser(); sub = ap.add_subparsers(required=True)
-    p = sub.add_parser('做'); p.add_argument('谱'); p.add_argument('--到', type=int, default=5, help='做到第几步（1 循环 2 旋律 3 排段落 4 点缀 5 成品）'); p.set_defaults(run=do)
-    p = sub.add_parser('音色'); p.set_defaults(run=voices)
-    a = ap.parse_args(); a.run(a)

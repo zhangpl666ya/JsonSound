@@ -105,16 +105,28 @@ def midi(n):
 
 
 class Bank:
-    """一组按音高录的采样：挑最近的那个，变调过去（变调不超过 ±4 个半音时最自然）"""
-    def __init__(self, pat, rx=r'_([A-G]#?-?\d)[_.]', keep=None, rel=.12, trim=.04, gain=1.0, loop=False):
-        self.z = {}
+    """一组按音高录的采样：挑最近的那个，变调过去（变调不超过 ±4 个半音时最自然）。
+    用到才去找文件：没装的音色不挡别的；other：这组没有时用哪组顶"""
+    def __init__(self, pat, rx=r'_([A-G]#?-?\d)[_.]', keep=None, rel=.12, trim=.04, gain=1.0, loop=False, other=None):
+        self.pat, self.rx, self.keep, self.other = pat, rx, keep, other
+        self.rel, self.trim, self.gain, self.loop = rel, trim, gain, loop
+        self._z = None
+
+    @property
+    def z(self):
+        if self._z is None: self._z = self._find()
+        return self._z
+
+    def _find(self):
+        pat, rx, keep, z = self.pat, self.rx, self.keep, {}
         files = sorted(glob.glob(os.path.join(LIB, pat))) or sorted(glob.glob(os.path.join(LIB, os.path.dirname(pat), '**', os.path.basename(pat)), recursive=True))
         for p in files:
             m = re.search(rx, os.path.basename(p))
             if m and (keep is None or re.search(keep, os.path.basename(p))):
-                self.z.setdefault(midi(m.group(1)), os.path.relpath(p, LIB))
-        if not self.z: raise FileNotFoundError(pat)
-        self.rel, self.trim, self.gain, self.loop = rel, trim, gain, loop
+                z.setdefault(midi(m.group(1)), os.path.relpath(p, LIB))
+        if not z and self.other is not None: return self.other.z
+        if not z: raise FileNotFoundError(pat)
+        return z
 
     def __call__(self, m, dur, vel=.8):
         k = min(self.z, key=lambda k: abs(k - m))
@@ -171,7 +183,7 @@ S = 'VCSL/Idiophones/Struck Idiophones/'
 M = 'VCSL/Membranophones/Struck Membranophones/'
 V = 'VSCO-2-CE/'
 _piano = Bank('VCSL/Chordophones/Zithers/Grand Piano, Kawai/Sustains/*_v2_rr1_*.wav', rel=.25)
-_piano_soft = Bank('VCSL/Chordophones/Zithers/Grand Piano, Kawai/Sustains/*_v1_rr1_*.wav', rel=.25) if glob.glob(os.path.join(LIB, 'VCSL/Chordophones/Zithers/Grand Piano, Kawai/Sustains/*_v1_rr1_*.wav')) else _piano
+_piano_soft = Bank('VCSL/Chordophones/Zithers/Grand Piano, Kawai/Sustains/*_v1_rr1_*.wav', rel=.25, other=_piano)
 _mar = Bank(S + 'Marimba/*_loud_01.wav', rel=.08)
 _glock = Bank(S + 'Glockenspiel/glock_loud_*_01.wav', rel=.3)
 _vibe = Bank(S + 'Vibraphone/Soft Mallets/Vibes_soft_*_v2_rr1_Main.wav', rel=.35)
