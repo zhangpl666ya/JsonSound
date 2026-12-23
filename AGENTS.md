@@ -91,6 +91,10 @@ JsonSound 合并了 **听音**（把音频转成 AI 可读的结构化乐谱/卡
   - **非商用模型隔离与相对路径解耦 (`听音/听音.py` + `听段.py` + `拆层.py` + `编曲/*.py` + `程序/窗口.cs`)**：
     - 设置环境变量 `JSONSOUND_COMMERCIAL_SAFE=1` 或仓库根目录 `config.json` 中 `"commercial_safe": true`，可彻底跳过非商用的 **SongFormer** 与 **MuQ-MuLan** 模型加载，100% 基于 MIT/BSD/CC0 的 Beat This + Demucs + Whisper + AST 运行并返回明确的跳过状态；默认本地未开启时保持原有完整行为。
     - 全部运行时脚本均基于仓库根目录相对解析 `环境/` 与 `ffmpeg.exe`，并支持 `JSONSOUND_ENV_DIR`、`JSONSOUND_FFMPEG`、`JSONSOUND_SOUND_LIB`、`JSONSOUND_DATA_DIR` 等环境变量覆盖，同时兼容现有 `环境/` 目录连接（junction）。
+- **已落地（听音窗口的状态与反馈）**：
+  - **步骤推送 (`听音/界面.py` `Steps`)**：`/alive` 推 `steps` 事件：`{"歌", "步": [{"名", "态": 等|正在|好|跳过|错, "底", "起"?, "说"?}]}`，五步是 读取声音 → 认拍子和重拍 → 算频谱和响度 → 认段落和风格 → 认歌词（前三步 `底:true`，没有它整页看不了）。`听音.hear(src, say)` 每开始一步叫一次 `say(步名)`；**加步骤只加真的在做的，不要编百分比**。
+  - **重试**：`POST /retry` 只重做 `错` 的步骤；失败结果不留在 `Once` 里（`forget()`）。没装模型、没有显卡算 `跳过`，不算 `错`。
+  - **页面 (`听音.js`)**：开窗就能播放，分析好了 `main()` 接手、声音不断；依赖结果的按钮用 `gate(按钮, 原因)` 置灰；提示用 `say()`，**请求真正成功后才说成功**。`N` 键或徽章跳到下一处待确认的小节。
 - **开发避让注意**：
   - **开发期改合成器需清缓存**：`<out>/.cache/` 依赖 `层名 + 型/音/和弦/乐器` 与节拍时间等哈希；若开发时修改了 `编曲.py` / `音色.py` 的合成逻辑，对比音频前请删除 `<out>/.cache/` 或递增 `CACHE_VER`。
   - **分轨解码与原子写入约定**：`AudioBufferSourceNode` 单听会在需要时以并发上限 4 解码完整 `听/*.wav` 到内存，并需用户交互触发 `AudioContext.resume()`；Python 端写入临时 WAV 必须使用 `.tmp.wav` 或显式 `format='WAV'` 再 `os.replace`，避免 `soundfile` 因 `.tmp` 扩展名报错或在取消时覆写旧的 `成品.wav`。
@@ -112,6 +116,8 @@ JsonSound 合并了 **听音**（把音频转成 AI 可读的结构化乐谱/卡
 | `编曲/界面.py` + `编曲/页面/*` | 编曲服务（`@@PROGRESS` 解析、`POST /cancel`）、文件监听重渲、编曲矩阵 UI、留言系统 |
 | `编曲/页面/混音引擎.js` | 纯 JS Web Audio `AudioBufferSourceNode` 0ms 分轨同步调度与独奏总线响度补偿 |
 | `自测/编曲.json` | 编曲流水线最小自测样例（运行 `编曲.py 做 自测/编曲.json`） |
+| `自测/假听音.py` | 用假数据打开真的听音窗口（不用模型和 torch）：`--等 秒`、`--坏 拍子\|段落\|歌词\|拆层`、`--坏几次 N` |
+| `自测/test_listen_steps.py` / `自测/听音窗口.mjs` | 听音窗口的后台步骤与重试；无头浏览器走一遍四种状态并可截图（要 playwright） |
 | `自测/test_fast_mix.py` / `自测/test_solo_audio.mjs` / `自测/test_stage3_features.py` | 零放声自动化测试：干声缓存/快混/SSE 取消、Web Audio 0ms 同步/独奏补偿、商用安全隔离/模板生成/编曲微调与 JsonCut 联动 |
 
 ### 2. 常用构建与自测命令
@@ -125,6 +131,10 @@ powershell -ExecutionPolicy Bypass -File "C:\Users\39173\Desktop\JsonSound\程�
 # 零放声自动化测试（干声缓存/快混/SSE取消 + Web Audio 0ms分轨/独奏补偿 + Stage 3 特性）
 "C:/Users/39173/Desktop/JsonSound/环境/配乐/.venv/Scripts/python.exe" -m unittest "C:/Users/39173/Desktop/JsonSound/自测/test_fast_mix.py" "C:/Users/39173/Desktop/JsonSound/自测/test_stage3_features.py" -v
 node --test "C:/Users/39173/Desktop/JsonSound/自测/test_solo_audio.mjs"
+
+# 听音窗口：后台步骤（要 numpy、ffmpeg），和无头浏览器走一遍（要 playwright；JSONSOUND_TEST_PYTHON 指定 Python）
+"C:/Users/39173/Desktop/JsonSound/环境/听音/.venv/Scripts/python.exe" -m unittest "C:/Users/39173/Desktop/JsonSound/自测/test_listen_steps.py" -v
+node "C:/Users/39173/Desktop/JsonSound/自测/听音窗口.mjs" [截图放哪]
 
 # 单独启动本地页面调试（不经桌面壳）
 "C:/Users/39173/Desktop/JsonSound/环境/听音/.venv/Scripts/python.exe" "C:/Users/39173/Desktop/JsonSound/听音/界面.py" "<歌.mp3>"

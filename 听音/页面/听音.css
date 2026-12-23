@@ -115,7 +115,8 @@ header {
 #whole { padding: 10px 0 8px; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
 #whole .cap { padding: 0 16px; }
 #mapbox { flex: 1; min-height: 0; display: flex; }
-#map { flex: 1; min-width: 0; height: 100%; cursor: ew-resize; }
+#mapcell { position: relative; flex: 1; min-width: 0; height: 100%; }
+#map { width: 100%; height: 100%; display: block; cursor: ew-resize; }
 #rows { position: relative; flex: 0 0 148px; box-sizing: border-box; border-right: 1px solid var(--line); background: var(--surface); }
 #rows button { position: absolute; left: 8px; right: 8px; padding: 0 10px; text-align: left; border-radius: 6px; font-weight: 600; font-size: 12.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; }
 #rows button.sub { left: 20px; font-weight: 500; font-size: 12px; color: var(--ink3); }
@@ -126,7 +127,7 @@ header {
 .cap-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
 /* 细节三轨区：左侧 148px 清晰图例与标签，绝不在 1280×800 被裁切 */
-#lanes { display: grid; grid-template-columns: 148px minmax(0, 1fr); min-height: 0; overflow: hidden; }
+#lanes { position: relative; display: grid; grid-template-columns: 148px minmax(0, 1fr); min-height: 0; overflow: hidden; }
 #caps { position: relative; border-right: 1px solid var(--line); background: var(--surface); overflow: hidden; }
 #caps > div {
   position: absolute;
@@ -402,3 +403,72 @@ header {
   text-align: left;
 }
 .arr-sec-pill:hover { background: #e2e8f0; color: var(--ink); }
+
+/* ── 分析状态：标签 + 分段细条 + 占位 ── */
+#status {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  height: 24px; padding: 0 10px; border-radius: 99px;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+  background: #eff6ff; color: #1e40af;
+  transition: opacity 300ms ease, background-color 160ms ease, color 160ms ease;
+}
+#status i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+#status[data-is="run"] i { animation: ty-breathe 1.2s ease-in-out infinite; }
+#status[data-is="ok"] { background: #ecfdf5; color: #047857; }
+#status[data-is="bad"] { background: #fef2f2; color: #b91c1c; }
+#status.gone { opacity: 0; }
+#statusAge { font: 500 11.5px/1 var(--num); opacity: .8; }
+#statusAge:empty { display: none; }
+#retry { height: 26px; padding: 0 10px; font-size: 12px; border-color: #fecaca; color: #b91c1c; }
+#doubts {
+  flex: none; height: 24px; padding: 0 10px; border-radius: 99px; font-size: 12px; font-weight: 600;
+  background: #fef3c7; color: #92400e;
+}
+#doubts:hover { background: #fde68a; }
+#parts { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#steps { display: flex; gap: 3px; height: 3px; margin: -2px 16px -1px; flex: none; transition: opacity 300ms ease; }
+#steps.gone { opacity: 0; }
+#steps i { flex: 1; border-radius: 99px; background: #e2e8f0; transition: background-color 160ms ease; }
+#steps i[data-is="好"] { background: var(--blue); }
+#steps i[data-is="跳过"] { background: #cbd5e1; }
+#steps i[data-is="错"] { background: var(--red); }
+#steps i[data-is="正在"] { background: #93c5fd; animation: ty-breathe 1.2s ease-in-out infinite; }
+@keyframes ty-breathe { 50% { opacity: .35; } }
+
+.hold {
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; color: var(--ink3); border-radius: 8px; pointer-events: none;
+  background: repeating-linear-gradient(90deg, #f1f5f9 0 10px, #f8fafc 10px 20px);
+}
+#mapHold { position: absolute; inset: 26px 12px 18px; }
+#partsHold { position: absolute; left: 12px; right: 12px; top: 0; height: 20px; font-size: 11.5px; border-radius: 4px; }
+body:not(.booting) #partsHold { left: 0; right: 0; }
+#partsHold:empty { display: none; }
+#laneHold {
+  position: absolute; inset: 0 0 0 148px; padding: 10px 12px; gap: 10px;
+  display: grid; grid-template-rows: 46fr 27fr 27fr; background: #fff;
+}
+body:not(.booting) :is(#mapHold, #laneHold) { display: none; }
+#fail {
+  position: absolute; inset: 0 0 0 148px; background: #fff; padding: 20px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center;
+}
+#fail b { font-size: 16px; color: #b91c1c; }
+#fail p { margin: 0 0 6px; max-width: 560px; font-size: 13px; color: var(--ink2); word-break: break-word; }
+#fail div { display: flex; gap: 8px; }
+
+/* 还不能用的按钮：看得出、点了会说为什么 */
+button[aria-disabled="true"] { opacity: .5; cursor: help; }
+button[aria-disabled="true"]:active { transform: none !important; }
+#split.bad { color: #b91c1c; border-color: #fecaca; }
+#play.loading svg { opacity: .35; }
+#play.loading { position: relative; }
+#play.loading::after {
+  content: ''; position: absolute; inset: 4px; border-radius: 50%;
+  border: 2.5px solid transparent; border-top-color: #fff; animation: jt-spin .8s linear infinite;
+}
+/* 轨道名平时由脚本按画布对齐；还没画之前先按占位的比例摆 */
+body.booting #caps [data-lane="0"] { top: 10px; }
+body.booting #caps [data-lane="1"] { top: calc(46% + 8px); }
+body.booting #caps [data-lane="2"] { top: calc(73% + 8px); }

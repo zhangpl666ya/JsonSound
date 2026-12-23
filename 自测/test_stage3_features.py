@@ -380,7 +380,10 @@ class TestBianquMicroEditAndJsonCutBridge(unittest.TestCase):
             urllib.request.urlopen(urllib.request.Request(f'{base_url}/cancel?k={key}', method='POST', data=b''), timeout=5).read()
         finally:
             if srv_proc.poll() is None:
-                subprocess.run(['taskkill', '/T', '/F', '/PID', str(srv_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(srv_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    srv_proc.kill()
                 try:
                     srv_proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:

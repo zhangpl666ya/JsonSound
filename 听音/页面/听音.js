@@ -1,12 +1,125 @@
-import { busy, card, keysHelp, onLeave, showError, timeSig } from './程序.js';
+import { busy, card, keysHelp, onLeave, pickOther, timeSig } from './程序.js';
 const $ = id => document.getElementById(id), key = new URLSearchParams(location.search).get('k'), api = p => `/${p}${p.includes('?') ? '' : '?'}k=${key}`;
 const INK = '#111827', RED = '#dc2626', BLUE = '#2563eb', TOP = '#7c3aed', ICON = { play: '<svg viewBox="0 0 24 24"><path d="M7 4.500v15l13-7.500z"/></svg>', stop: '<svg viewBox="0 0 24 24"><path d="M6 5h4.500v14H6zM13.500 5H18v14h-4.500z"/></svg>' };
 const aliveEs = new EventSource(api('alive'));
 onLeave(() => { try { aliveEs.close(); } catch { } });
 const get = async p => { const r = await fetch(api(p)); if (!r.ok) throw new Error(await r.text()); return r; };
+const post = async (p, body = '{}', method = 'POST') => { const r = await fetch(api(p), { method, body }); if (!r.ok) throw new Error(await r.text()); return r; };
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
-try { await main(); } catch (e) { showError('这首歌暂时无法解析', e?.message || '音频可能没有稳定节拍或格式不受支持。', '听音'); throw e; }
+// ── 开窗就能用的部分：歌名、播放、走到哪一步。分析结果来了 main() 再接手 ──
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+const streamEl = new Audio(api('song')); streamEl.preload = 'auto';   // 整首走流式 <audio>，不等分析
+let app = null, booted = false, toastTimer = 0;
+let toast = (msg, ms = 4000) => { $('say').textContent = msg; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('say').textContent = ''; }, ms); };
+
+/** 还不能用的按钮：变灰，悬停和点击都说清为什么；why 给空就恢复 */
+function gate(b, why) {
+  if (why) { if (!b.dataset.why) b.dataset.title = b.title; b.dataset.why = b.title = why; b.setAttribute('aria-disabled', 'true'); }
+  else if (b.dataset.why) { b.title = b.dataset.title; delete b.dataset.why; delete b.dataset.title; b.removeAttribute('aria-disabled'); }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('button[aria-disabled="true"]'); if (!b) return;
+  e.preventDefault(); e.stopImmediatePropagation(); toast(b.dataset.why);
+}, true);
+for (const id of ['mark', 'tick', 'split', 'genTemplate']) gate($(id), '要等拍子和频谱算完才能用');
+
+/** 播放键三种样子：off 可以播、wait 点了在等声音、on 真的出声了 */
+function playLook(how) {
+  const b = $('play');
+  b.classList.toggle('loading', how === 'wait'); b.setAttribute('aria-busy', String(how === 'wait'));
+  b.innerHTML = how === 'on' ? ICON.stop : ICON.play; b.ariaLabel = how === 'on' ? '停' : how === 'wait' ? '正在取声音，再按一下取消' : '播放';
+}
+playLook('off');
+const noSound = e => { if (e?.name !== 'AbortError') toast(`放不出来：${streamEl.error ? '这首歌的声音解不出来' : e?.message || '浏览器没让播'}`, 6000); };
+const bootPlay = () => {
+  if (!streamEl.paused) { streamEl.pause(); playLook('off'); return; }
+  playLook('wait');
+  if (streamEl.error) streamEl.load();
+  streamEl.play().catch(e => { playLook('off'); noSound(e); });
+};
+streamEl.onplaying = () => playLook('on');
+streamEl.onwaiting = () => { if (!streamEl.paused) playLook('wait'); };
+streamEl.onended = () => playLook('off');
+streamEl.ontimeupdate = () => {
+  const d = streamEl.duration; if (!Number.isFinite(d) || d <= 0) return;
+  const p = `${(streamEl.currentTime / d * 100).toFixed(2)}%`;
+  $('clock').textContent = `${clock(streamEl.currentTime)} / ${clock(d)}`; $('scrubFill').style.width = $('scrubKnob').style.left = p;
+};
+streamEl.onloadedmetadata = streamEl.ontimeupdate;
+$('play').onclick = bootPlay;
+$('scrubber').onpointerdown = e => {
+  const go = ev => { const r = $('scrubTrack').getBoundingClientRect(); if (Number.isFinite(streamEl.duration)) { streamEl.currentTime = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * streamEl.duration; streamEl.ontimeupdate?.(); } };
+  const s = $('scrubber'); s.setPointerCapture(e.pointerId); go(e); s.onpointermove = go;
+  s.onpointerup = s.onpointercancel = () => { s.onpointermove = s.onpointerup = s.onpointercancel = null; };
+};
+onkeydown = e => {
+  if (e.target?.closest?.('button') && e.key === 'Enter') return;
+  if (e.key === ' ') { e.preventDefault(); $('play').click(); } else if (e.code === 'KeyG' && !e.ctrlKey) $('mark').click();
+};
+$('play').focus();
+
+// ── 走到哪一步：后台推什么就显示什么；知道第几步，不知道百分比，所以只画格子 ──
+let walk = null, wasRunning = false, lost = false, fadeTimer = 0, ageTimer = 0;
+function setStatus(is, text, since) {
+  clearTimeout(fadeTimer); clearInterval(ageTimer);
+  $('status').hidden = false; $('status').classList.remove('gone'); $('status').dataset.is = is;
+  if ($('statusTxt').textContent !== text) $('statusTxt').textContent = text;
+  const age = () => { const s = Math.floor((Date.now() - since) / 1000); $('statusAge').textContent = since && s >= 3 ? `${s} 秒` : ''; };
+  age(); if (since) ageTimer = setInterval(age, 1000);
+}
+function showWalk() {
+  if (!walk) return;
+  const rows = walk.步, over = r => r.态 === '好' || r.态 === '跳过';
+  const now = rows.find(r => r.态 === '正在') ?? rows.find(r => r.态 === '等'), bad = rows.filter(r => r.态 === '错'), dead = bad.find(r => r.底);
+  const bar = $('steps');
+  if (bar.children.length !== rows.length) bar.replaceChildren(...rows.map(() => el('i')));
+  rows.forEach((r, i) => { const c = bar.children[i]; c.dataset.is = r.态; c.title = `${r.名}：${{ 等: '还没开始', 正在: '正在做', 好: '好了', 跳过: '跳过', 错: '没成' }[r.态]}${r.说 ? `（${r.说}）` : ''}`; });
+  bar.setAttribute('aria-valuemax', rows.length); bar.setAttribute('aria-valuenow', rows.filter(over).length);
+  bar.setAttribute('aria-valuetext', now && !dead ? `第 ${rows.indexOf(now) + 1} 步，共 ${rows.length} 步：${now.名}` : bad.length ? '有步骤没成' : '全部完成');
+  bar.classList.remove('gone');
+  $('retry').hidden = !bad.length || !!(now && !dead); $('status').title = bad.map(r => `${r.名}：${r.说 ?? ''}`).join('\n');
+  $('partsHold').textContent = ['等', '正在'].includes(rows.find(r => r.名 === '认段落和风格')?.态) && !dead ? (now?.名 === '认段落和风格' ? '正在认段落…' : '段落：排在后面，还没开始') : '';
+  if (dead) { setStatus('bad', `没成：${dead.名}`); showFail(`「${dead.名}」没成`, dead.说); return; }
+  $('fail').hidden = true;
+  if (now) { wasRunning = true; setStatus('run', `${rows.indexOf(now) + 1}/${rows.length} ${now.名}`, now.态 === '正在' ? now.起 : 0); return; }
+  if (bad.length) { setStatus('bad', `没成：${bad.map(r => r.名).join('、')}`); return; }
+  const skipped = rows.filter(r => r.态 === '跳过').map(r => r.名);
+  setStatus('ok', `分析完成${skipped.length ? `（跳过：${skipped.join('、')}）` : ''}`);
+  fadeTimer = setTimeout(() => {   // 停一会儿再淡出；已经淡出的步骤条不留空格子
+    $('status').classList.add('gone'); bar.classList.add('gone');
+    fadeTimer = setTimeout(() => { $('status').hidden = true; }, 320);
+  }, 2600);
+}
+function showFail(title, why, again) {
+  $('failTitle').textContent = title; $('failWhy').textContent = why || '后台没说原因';
+  $('fail').hidden = false; $('failOther').hidden = !window.chrome?.webview; $('failRetry').onclick = again ?? retry;
+}
+async function retry() {
+  if (lost) { location.reload(); return; }
+  for (const b of [$('retry'), $('failRetry')]) b.disabled = true;
+  setStatus('run', '正在重来');
+  try { await (await post('retry')).json(); }
+  catch (e) { setStatus('bad', '重试没发出去'); toast(`重试没发出去：${e?.message || '后台没回应'}`, 6000); }
+  finally { for (const b of [$('retry'), $('failRetry')]) b.disabled = false; }
+}
+$('retry').onclick = retry; $('failOther').onclick = pickOther;
+aliveEs.addEventListener('steps', e => {
+  walk = JSON.parse(e.data);
+  $('name').textContent = $('name').title = walk.歌; document.title = `听音 · ${walk.歌}`;
+  if (!booted) $('facts').textContent = '可以先听，边听边分析';
+  showWalk();
+  if (!booted && walk.步.every(r => !r.底 || r.态 === '好')) { booted = true; void main().catch(cantShow); }
+  else app?.steps();
+});
+let lostTimer = 0;
+aliveEs.onopen = () => { clearTimeout(lostTimer); lostTimer = 0; if (lost) { lost = false; showWalk(); } };
+aliveEs.onerror = () => { lostTimer ||= setTimeout(() => { lost = true; $('retry').hidden = false; setStatus('bad', '和后台断开了'); }, 4000); };
+function cantShow(e) {
+  console.error(e); app = null;
+  document.body.classList.add('booting');
+  setStatus('bad', '这首歌画不出来'); showFail('这首歌暂时画不出来', e?.message, () => location.reload());
+}
 
 async function main() {
   const [S, rawBuf] = await Promise.all([get('state').then(r => r.json()), get('data').then(r => r.arrayBuffer())]);
@@ -14,25 +127,22 @@ async function main() {
   const ctx = new AudioContext();
   let end = S.时长 || S.小节.at(-1)?.止 || 1;
   // 整首直接走流式 <audio>（零 46MB 二次下载、零 100MB PCM 解码卡顿）；只有真正点分轨时才按需解码该分轨
-  const streamEl = new Audio(api('song')); streamEl.preload = 'auto';
-  streamEl.addEventListener('loadedmetadata', () => {
-    if (Number.isFinite(streamEl.duration) && streamEl.duration > 0) end = streamEl.duration;
-  }, { once: true });
+  const realEnd = () => { if (Number.isFinite(streamEl.duration) && streamEl.duration > 0) end = streamEl.duration; };
+  realEnd(); streamEl.onloadedmetadata = realEnd;
   const [bands, cols] = S.图, bars = S.小节, meter = S.每小节拍, beats = bars.flatMap(b => b.拍.map((t, i) => ({ t, first: i === 0 })));
   if (!bars?.length) throw new Error('没有检测到稳定的小节与节拍，可能是纯人声、环境音效或无节奏片段。');
   const score = [0, 1].map(i => raw.subarray(bands * cols + i * S.分长, bands * cols + (i + 1) * S.分长));
   const sig = timeSig(meter, S);
-  const doubt = bars.filter(b => b.疑).length;
-  document.title = `听音 · ${S.名}`;
-  $('name').textContent = $('name').title = S.名;
-  $('facts').textContent = `${Math.round(S.速度)} BPM · ${sig} 拍 · ${bars.length} 小节`;
-  if (S.提醒) { $('facts').textContent = S.提醒; $('facts').className = 'warn'; }
+  const doubtful = bars.filter(b => b.疑);
+  const facts = (styles = []) => {
+    $('facts').textContent = $('facts').title = S.提醒 || `${Math.round(S.速度)} BPM · ${sig} 拍 · ${bars.length} 小节${styles.length ? `，像${styles.join('、')}` : ''}`;
+    $('facts').className = S.提醒 ? 'warn' : 'quiet';
+  };
+  facts();
   $('cap2').textContent = `灰峰普通拍 · 红峰重拍（${S.听到拍} 拍）`;
-  $('cap3').textContent = doubt ? `${bars.length} 小节（${doubt} 处标记待确认）` : `${bars.length} 小节 · ${sig} 网格`;
+  $('cap3').textContent = `${bars.length} 小节 · ${sig} 网格`;
   $('dots').innerHTML = '<i></i>'.repeat(meter);
   const dotEls = [...$('dots').children];
-  $('play').innerHTML = ICON.play;
-  $('wait').hidden = true;
 
   // 二分查找辅助：把每帧 O(N) 扫描降到 O(log N)
   function lowerBound(arr, val, get) {
@@ -87,7 +197,7 @@ async function main() {
     }
     return false;
   };
-  let at = bars[0].起 > 3 ? bars[0].起 - 1 : 0, src = null, t0 = 0, from = 0, bus = null, upto = 0, streaming = false;
+  let at = streamEl.currentTime || (bars[0].起 > 3 ? bars[0].起 - 1 : 0), buffering = false, src = null, t0 = 0, from = 0, bus = null, upto = 0, streaming = false;
   const clicks = new Set();
   const now = () => (streaming ? Math.min(end, streamEl.currentTime || at) : src ? Math.max(from, Math.min(end, from + ctx.currentTime - (ctx.outputLatency || 0) - t0)) : at);
   const gain = ctx.createGain(); gain.gain.value = .8; gain.connect(ctx.destination);
@@ -110,6 +220,7 @@ async function main() {
     o.start(when); o.stop(when + .06);
   }
   function feed() {
+    if (buffering) return;   // 声音还没真出来，节拍器先不敲
     const curT = now(), to = curT + .25;
     if (tickOn && bus) {
       for (let i = lowerBound(beats, upto, b => b.t); i < beats.length && beats[i].t < to; i++) {
@@ -129,28 +240,32 @@ async function main() {
     return me;
   }
   streamEl.onended = () => { if (streaming) { stop(); at = end; draw(); } };
+  streamEl.onplaying = () => { if (streaming) { buffering = false; playLook('on'); } };
+  streamEl.onwaiting = () => { if (streaming) { buffering = true; playLook('wait'); } };
+  streamEl.ontimeupdate = null;
   function play() {
     void ctx.resume();
     if (at >= end - .05) at = 0;
     clearClicks(true);
     from = upto = at;
     if (!on.size) {
-      streaming = true; src = null;
+      streaming = buffering = true; src = null; playLook('wait');
+      if (streamEl.error) streamEl.load();
       streamEl.currentTime = at;
-      void streamEl.play().catch(() => {});
+      streamEl.play().catch(e => { if (e?.name === 'AbortError') return; stop(); draw(); noSound(e); });
     } else {
-      streaming = false;
-      t0 = ctx.currentTime + .06; src = voices(t0, at);
+      streaming = buffering = false;
+      t0 = ctx.currentTime + .06; src = voices(t0, at); playLook('on');
     }
-    $('play').innerHTML = ICON.stop; $('play').ariaLabel = '停'; loop();
+    loop();
   }
   function stop() {
     if (!src && !streaming) return;
     at = now();
-    if (streaming) { streaming = false; streamEl.pause(); }
+    if (streaming) { streaming = buffering = false; streamEl.pause(); }
     if (src) { const s = src; src = null; s.stop(0); }
     clearClicks(false);
-    $('play').innerHTML = ICON.play; $('play').ariaLabel = '播放';
+    playLook('off');
   }
   function seek(t) {
     const clamped = Math.max(0, Math.min(end - .01, t));
@@ -191,30 +306,35 @@ async function main() {
     return Math.abs(bars[i].起 - t) < Math.abs(bars[i - 1].起 - t) ? bars[i] : bars[i - 1];
   }, last = bars.at(-1);
   let tops = (S.高潮 ?? []).map(([a, z]) => [near(a).起, z === null ? null : z > last.止 - .5 * (last.止 - last.起) ? last.止 : near(z).起]), told = '', timer = 0;
+  const say = (msg, ms = 5000) => { told = msg; clearTimeout(timer); timer = setTimeout(() => { told = ''; draw(); }, ms); draw(); };
   const here = () => { const t = now() - ((src || streaming) ? .2 : 0); return t > last.止 - .3 * (last.止 - last.起) ? { 起: last.止, 号: last.号 + 1 } : near(t); };   // 边听边按，手总会慢一点；歌放完了就是结尾
   const inTop = t => tops.find(([a, z]) => t >= a - .01 && (z === null ? t < a + .01 : t < z - .01));
   const endAt = t => tops.find(([, z]) => z !== null && Math.abs(z - t) < .01);   // 结尾上不能再开始一段：标错了，就在原地去掉重标
   const next = b => (inTop(b.起) ? '去掉这段高潮' : endAt(b.起) ? '去掉这个结尾' : tops.some(([a, z]) => z === null && a < b.起) ? '高潮到这里结束' : '高潮从这里开始');
+  let saving = Promise.resolve(), saved = tops;   // 连着按也一次一次存，后按的不会被先按的盖掉
   async function mark() {
-    const b = here(), was = tops, what = next(b), open = tops.find(x => x[1] === null);
-    if (what === '去掉这段高潮') { const x = inTop(b.起); tops = tops.filter(y => y !== x); told = '这段高潮去掉了，已存'; }
-    else if (what === '去掉这个结尾') { const x = endAt(b.起); tops = [...tops.filter(y => y !== x && y !== open), [x[0], null]]; told = `结尾去掉了，已存。这段从第 ${near(x[0]).号} 小节开始，到对的地方再按一下`; }
-    else if (what === '高潮到这里结束') { tops = [...tops.filter(([a]) => a < open[0] || a >= b.起), [open[0], b.起]]; told = `高潮：第 ${near(open[0]).号} 小节到第 ${b.号 - 1} 小节，已存`; }
-    else { if (b.起 >= last.止) return; tops = [...tops.filter(x => x !== open), [b.起, null]]; told = `高潮从第 ${b.号} 小节开始，已存。到结束的地方再按一下`; }
-    size();
-    try { const r = await fetch(api('marks'), { method: 'PUT', body: JSON.stringify(tops) }); if (!r.ok) throw 0; }
-    catch { tops = was; told = '没存上。回到列表，再打开这首歌试试'; size(); }
-    clearTimeout(timer); timer = setTimeout(() => { told = ''; draw(); }, 5000); draw();
+    const b = here(), what = next(b); let msg = '';
+    const open = tops.find(x => x[1] === null);
+    if (what === '去掉这段高潮') { const x = inTop(b.起); tops = tops.filter(y => y !== x); msg = '这段高潮去掉了，已存'; }
+    else if (what === '去掉这个结尾') { const x = endAt(b.起); tops = [...tops.filter(y => y !== x && y !== open), [x[0], null]]; msg = `结尾去掉了，已存。这段从第 ${near(x[0]).号} 小节开始，到对的地方再按一下`; }
+    else if (what === '高潮到这里结束') { tops = [...tops.filter(([a]) => a < open[0] || a >= b.起), [open[0], b.起]]; msg = `高潮：第 ${near(open[0]).号} 小节到第 ${b.号 - 1} 小节，已存`; }
+    else { if (b.起 >= last.止) return; tops = [...tops.filter(x => x !== open), [b.起, null]]; msg = `高潮从第 ${b.号} 小节开始，已存。到结束的地方再按一下`; }
+    resize(); say('正在存…', 60000);   // 图上先变，存好了才说“已存”
+    const mine = tops;
+    saving = saving.then(() => post('marks', JSON.stringify(mine), 'PUT')).then(() => { saved = mine; if (tops === mine) say(msg); }, () => {
+      if (tops === mine) { tops = saved; resize(); say('没存上，图上已经退回去。再按一次试试', 7000); }
+    });
+    await saving;
   }
   $('mark').onclick = () => { $('mark').blur(); void mark(); };
 
   // ── 拆开的几层：点名字只听它，再点别的加进来，全点掉就是整首 ──
   async function showLayers(got) {
-    layers = got; $('split').textContent = ''; $('rows').hidden = false;
+    layers = got; $('rows').hidden = false;
     $('rows').replaceChildren(...layers.map((x, i) => { const b = document.createElement('button'); b.textContent = x.名; if (x.属于) { b.className = 'sub'; b.title = '从“其他”里再分出来的。不带“像”的是两个模型都这么认；带“像”的只当线索'; } b.onclick = () => { b.blur(); void pick(i); }; return b; }));
     rebuildHitIndex(hits);
-    tellLayers(); size();
-    get('hits').then(r => r.json()).then(gotHits => { if (Array.isArray(gotHits)) { rebuildHitIndex(gotHits); size(); } }).catch(() => {});
+    tellLayers(); resize();
+    get('hits').then(r => r.json()).then(gotHits => { if (Array.isArray(gotHits)) { rebuildHitIndex(gotHits); resize(); } }).catch(() => {});
     refreshArrangement();
   }
   function tellLayers() {
@@ -259,7 +379,7 @@ async function main() {
     try { await Promise.all([...want].map(loadLayerSound)); }
     catch {
       if (me !== asked) return;
-      wish = new Set(on); told = '这一层打不开。回到列表，再打开这首歌试试'; draw(); return;
+      wish = new Set(on); say('这一层没载进来，再点一下试试', 7000); return;
     }
     if (me !== asked) return;   // 等的时候又点了别的
     const wasPlaying = !!(src || streaming);
@@ -274,17 +394,19 @@ async function main() {
         old.stop(t);
       }
     }
-    tellLayers(); size();
-    get('hits').then(r => r.json()).then(gotHits => { if (Array.isArray(gotHits)) { rebuildHitIndex(gotHits); size(); } }).catch(() => {});
+    tellLayers(); resize();
+    get('hits').then(r => r.json()).then(gotHits => { if (Array.isArray(gotHits)) { rebuildHitIndex(gotHits); resize(); } }).catch(() => {});
   }
   $('split').onclick = async () => {
     const b = $('split'); b.blur();
     if (layers.length) return pick(-1);
-    b.disabled = true; b.textContent = '正在拆，一分半左右，可以先听着';
+    const t0 = Date.now(), tick = () => { b.textContent = `正在拆 ${clock((Date.now() - t0) / 1000)}，可以先听着`; };
+    b.disabled = true; b.classList.remove('bad'); b.title = '拆的时候不耽误听和看'; tick();
+    const beat = setInterval(tick, 1000);
     busy(true);
-    try { const r = await fetch(api('layers'), { method: 'POST' }), got = await r.json(); if (!r.ok || !Array.isArray(got)) throw new Error(got.错 ?? '没说原因'); await showLayers(got); }
-    catch (e) { b.textContent = '这次没拆成'; b.title = e.message; }
-    finally { busy(false); }
+    try { const got = await (await post('layers')).json(); if (!Array.isArray(got)) throw new Error(got?.错 ?? '没说原因'); await showLayers(got); }
+    catch (e) { b.disabled = false; b.classList.add('bad'); b.textContent = '没拆成，再试一次'; b.title = e.message; say(`没拆成：${e.message}`, 7000); }
+    finally { clearInterval(beat); busy(false); }
   };
 
   // ── 段落 / 风格 / 情绪 / 歌词 / 编曲表详情面板与模板生成 ──
@@ -298,15 +420,13 @@ async function main() {
     loading: !(Array.isArray(S.风格) || S.情绪 || S.商业安全),
   };
   let lyricsList = Array.isArray(S.歌词) ? S.歌词 : [];
-  let lyricsErr = '';
+  let lyricsErr = '', lyricsBad = false;
   let lyricsLoading = !Array.isArray(S.歌词);
   let arrData = S.编曲表 ?? null;
   let activeInsightTab = 'lyrics';
   let insightOpen = false;
   let lastLyricIdx = -1;
   let generatedTplPath = '';
-
-  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 
   function setInsightOpen(open, tab) {
     if (tab) activeInsightTab = tab;
@@ -323,7 +443,7 @@ async function main() {
       const pane = $(`panel-${nm}`);
       if (pane) pane.hidden = !(insightOpen && activeInsightTab === nm);
     }
-    size();
+    resize();
   }
 
   for (const btn of document.querySelectorAll('.insight-tab')) {
@@ -335,6 +455,7 @@ async function main() {
   }
   $('insightToggle').onclick = () => setInsightOpen(!insightOpen, activeInsightTab);
 
+  const againBox = text => { const box = el('div', 'insight-empty'), b = el('button', 'secondary', '重试'); b.onclick = retry; box.append(el('span', '', text), b); return box; };
   function renderLyricsPanel() {
     const pane = $('panel-lyrics');
     if (!pane) return;
@@ -343,6 +464,7 @@ async function main() {
       pane.replaceChildren(el('div', 'insight-empty', '正在识别歌词时间轴…'));
       return;
     }
+    if (lyricsBad) { pane.replaceChildren(againBox(`歌词没认出来：${lyricsErr}`)); return; }
     if (!lyricsList.length) {
       pane.replaceChildren(el('div', 'insight-empty', lyricsErr || '未检测到人声歌词（纯音乐或暂无词）'));
       return;
@@ -377,7 +499,7 @@ async function main() {
       return;
     }
     if (sectionState.错 && !sectionState.风格.length && !sectionState.情绪) {
-      pane.replaceChildren(el('div', 'insight-empty', `风格与情绪暂不可用：${sectionState.错}`));
+      pane.replaceChildren(againBox(`风格与情绪没认出来：${sectionState.错}`));
       return;
     }
     const styles = sectionState.风格 || [];
@@ -510,47 +632,33 @@ async function main() {
   renderMoodPanel();
   renderArrangementPanel();
 
-  get('sections').then(r => r.json()).then(p => {
-    sectionState.loading = false;
-    if (p.跳过) {
-      sectionState.跳过 = true;
-      sectionState.原因 = p.原因 || '';
-      $('parts').textContent = '商业安全模式：已跳过非商用段落与风格模型';
-      $('parts').title = p.原因 || '';
-      renderMoodPanel();
-      return;
-    }
-    if (p.错) {
-      sectionState.错 = p.错;
-      $('parts').textContent = '这次没认出主歌和副歌';
-      $('parts').title = p.错;
-      renderMoodPanel();
-      return;
-    }
+  // 段落、歌词：后台说这一步好了才去拿；没成的重试成了会再来一遍
+  const seen = {};
+  async function gotParts(r) {
+    let p = { 错: r.说 };
+    if (r.态 !== '错') try { p = await (await get('sections')).json(); } catch (e) { p = { 错: e.message }; }
+    Object.assign(sectionState, { loading: false, 跳过: r.态 === '跳过', 原因: r.说 || p.原因 || '', 错: r.态 === '跳过' ? '' : p.错 || '', 风格: p.风格 || sectionState.风格, 情绪: p.情绪 || sectionState.情绪 });
     parts = (p.段 || []).map(x => ({ ...x, 头: near(x.起) }));
-    sectionState.风格 = p.风格 || [];
-    sectionState.情绪 = p.情绪 || null;
-    $('parts').textContent = '副歌比较可信，别的名字常认错。点哪里跳到哪里';
-    if (sectionState.风格.length && !S.提醒) $('facts').textContent += `，像${sectionState.风格.join('、')}`;
-    renderMoodPanel();
-    size();
-  }).catch(() => {
-    sectionState.loading = false;
-    $('parts').textContent = '这次没认出主歌和副歌';
-    renderMoodPanel();
-  });
-
-  if (!S.歌词) {
-    get('lyrics').then(r => r.json()).then(d => {
-      lyricsLoading = false;
-      lyricsList = Array.isArray(d?.歌词) ? d.歌词 : [];
-      lyricsErr = d?.错 || '';
-      renderLyricsPanel();
-    }).catch(() => {
-      lyricsLoading = false;
-      lyricsErr = '歌词识别暂不可用';
-      renderLyricsPanel();
-    });
+    $('parts').textContent = $('parts').title = sectionState.跳过 ? `没有段落：${sectionState.原因}` : p.错 ? '' : '副歌比较可信，别的名字常认错。点哪里跳到哪里';
+    gate($('genTemplate'), '');
+    facts(sectionState.风格); renderMoodPanel(); resize();
+    if (layers.length) refreshArrangement();
+  }
+  async function gotLyrics(r) {
+    lyricsLoading = false; lyricsBad = r.态 === '错'; lyricsErr = r.说 || '';
+    if (r.态 === '好') try { const d = await (await get('lyrics')).json(); lyricsList = Array.isArray(d?.歌词) ? d.歌词 : []; } catch (e) { lyricsBad = true; lyricsErr = e.message; }
+    renderLyricsPanel();
+  }
+  function onSteps() {
+    for (const r of walk.步) {
+      if (r.底 || seen[r.名] === r.态) continue;
+      const waiting = r.态 === '等' || r.态 === '正在', was = seen[r.名]; seen[r.名] = r.态;
+      if (r.名 === '认段落和风格') {
+        if (!waiting) void gotParts(r);
+        else if (!was || was === '错') { gate($('genTemplate'), '要等段落认完：模板按段落排'); sectionState.loading = !sectionState.风格.length && !sectionState.情绪; renderMoodPanel(); }
+      } else if (!waiting) void gotLyrics(r);
+      else if (was === '错') { lyricsLoading = true; lyricsBad = false; renderLyricsPanel(); }
+    }
   }
   if (!S.编曲表) refreshArrangement();
 
@@ -563,9 +671,9 @@ async function main() {
     try {
       const r = await fetch(api('open_arrangement'), { method: 'POST', body: JSON.stringify({ 路径: targetPath }) });
       const res = await r.json();
-      if (!res.好) { told = res.说 || '请手动打开编曲工程'; draw(); }
+      if (!res.好) say(res.说 || '请手动打开编曲工程', 8000);
     } catch (e) {
-      told = e?.message || '打开编曲失败'; draw();
+      say(e?.message || '打开编曲失败', 7000);
     }
   }
   $('openArr').onclick = () => { void openArrangementPath(generatedTplPath); };
@@ -583,12 +691,9 @@ async function main() {
       generatedTplPath = res.路径;
       $('tplMsg').textContent = `已生成模板：${res.目录}（${res.速度} BPM · ${res.小节数} 小节）`;
       $('tplOffer').hidden = false;
-      told = `已生成编曲模板并加入「编曲」最近列表：${res.目录}/编曲.json`;
-      clearTimeout(timer); timer = setTimeout(() => { told = ''; draw(); }, 6000);
-      draw();
+      say(`已生成编曲模板并加入「编曲」最近列表：${res.目录}/编曲.json`, 6000);
     } catch (e) {
-      told = `生成模板失败：${e?.message || '未知错误'}`;
-      draw();
+      say(`生成模板失败：${e?.message || '未知错误'}`, 7000);
     } finally {
       btn.disabled = false;
       btn.textContent = prevTxt;
@@ -617,6 +722,8 @@ async function main() {
   const barEl = $('bar'), clockEl = $('clock'), scrubFillEl = $('scrubFill'), scrubKnobEl = $('scrubKnob'), markEl = $('mark'), sayEl = $('say');
   const fit = c => { const r = c.getBoundingClientRect(); c.width = Math.max(1, Math.round(r.width * DPR)); c.height = Math.max(1, Math.round(r.height * DPR)); const g = c.getContext('2d'); g.setTransform(DPR, 0, 0, DPR, 0, 0); return { g, w: r.width, h: r.height }; };
   const rows = h => { const a = Math.round(h * .46), b = Math.round(h * .27); return [[0, a], [a, b], [a + b, h - a - b]]; };
+  let sizing = 0;
+  const resize = () => { sizing ||= requestAnimationFrame(() => { sizing = 0; size(); }); };   // 一帧里叫几次也只重画一次
   function size() {
     document.body.classList.toggle('has-layers', !!layers.length);
     const minTall = layers.map(x => (x.属于 ? 24 : 32)), minSum = minTall.reduce((a, b) => a + b, 0);
@@ -931,17 +1038,39 @@ async function main() {
     if (/SELECT|TEXTAREA/.test(tag) || (tag === 'INPUT' && e.target.type !== 'range')) return;
     if (e.key === ' ') { e.preventDefault(); $('play').click(); return; }
     if (tag === 'INPUT') return;
+    if (e.code === 'KeyN' && !e.ctrlKey) { nextDoubt(); return; }
     if (e.code === 'KeyG' && !e.repeat && !e.ctrlKey) { e.preventDefault(); void mark(); return; }
     const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!d) return;
     e.preventDefault(); const t = now(), i = bars.findLastIndex(b => b.起 <= t + .02); const k = d > 0 ? i + 1 : t - (bars[i]?.起 ?? 0) > .4 ? i : i - 1; if (bars[k]) seek(bars[k].起);
   };
-  new ResizeObserver(size).observe(zoom); onresize = size;
+  new ResizeObserver(resize).observe(zoom); onresize = resize;
   keysHelp([
-    ['播放', [['播放 / 暂停', '空格'], ['上一小节 / 下一小节', '← / →'], ['标记高潮开始、结束', 'G']]],
+    ['播放', [['播放 / 暂停', '空格'], ['上一小节 / 下一小节', '← / →'], ['标记高潮开始、结束', 'G'], ['跳到下一处待确认', 'N']]],
     ['看图', [['放大 / 缩小细节', '滚轮'], ['前后挪动', 'Shift+滚轮'], ['拖动定位', '按住拖']]],
     ['文件', [['打开别的歌', 'Ctrl+O'], ['查看快捷键', '?']]],
   ], $('side'));
-  size(); $('play').focus();
+  // 待确认的小节：点徽章一处一处跳过去，提示条会说为什么不放心
+  const badge = $('doubts');
+  function nextDoubt() {
+    if (!doubtful.length) return;
+    const t = now(), i = Math.max(0, doubtful.findIndex(b => b.起 > t + .02));   // 后面没有了就回到第一处
+    seek(doubtful[i].起); badge.textContent = `待确认 ${i + 1}/${doubtful.length}`;
+  }
+  if (doubtful.length) {
+    badge.hidden = false; badge.textContent = `${doubtful.length} 处待确认`;
+    badge.title = `这几小节的重拍没把握：第 ${doubtful.map(b => b.号).join('、')} 小节。点一下跳到下一处（快捷键 N）`;
+    badge.onclick = () => { badge.blur(); nextDoubt(); };
+  }
+
+  toast = say;
+  for (const id of ['mark', 'tick', 'split', 'genTemplate']) gate($(id), '');
+  document.body.classList.remove('booting');
+  size();
+  app = { steps: onSteps }; onSteps();
+  if (!streamEl.paused) {   // 分析时就在听：接着放，不断；节拍器先关着，免得突然响起来
+    tickOn = false; $('tick').setAttribute('aria-checked', 'false');
+    void ctx.resume(); clearClicks(true); from = upto = at; streaming = true; loop();
+  }
   const pic = document.createElement('canvas'), k = base.height / M.h; pic.width = 900; pic.height = 112;   // 列表里的封面：整首歌那条图
   pic.getContext('2d').drawImage(base, 0, 0, base.width, (M.h - 18) * k, 0, 0, 900, 112);
   get('layers').then(r => r.json()).then(got => got && showLayers(got)).catch(() => {});   // 以前拆过的，直接有

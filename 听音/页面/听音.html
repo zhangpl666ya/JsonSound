@@ -5,6 +5,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="共用.css">
 <link rel="stylesheet" href="听音.css">
+<body class="booting">
 <header class="card">
   <button class="home" aria-label="返回列表" title="返回 JsonSound 列表" hidden><svg viewBox="0 0 24 24"><path d="M14.500 5 7.500 12l7 7 1.600-1.600L10.700 12l5.400-5.400z"/></svg>列表</button>
   <button id="play" class="round main" aria-label="播放或暂停" title="播放／暂停（空格）"></button>
@@ -26,13 +27,17 @@
 <section id="whole" class="card">
   <div class="cap">
     <b>全曲结构</b>
-    <span id="parts">分析中…</span>
+    <span id="status" data-is="run"><i></i><span id="statusTxt" role="status">正在连后台</span><span id="statusAge" aria-hidden="true"></span></span>
+    <button id="retry" type="button" class="secondary" hidden>重试</button>
+    <button id="doubts" type="button" hidden></button>
+    <span id="parts"></span>
     <div class="cap-acts">
       <button id="genTemplate" class="secondary" aria-label="以此曲结构生成编曲模板" title="按当前歌曲的速度、拍号与段落结构生成 编曲.json">以此曲结构生成编曲模板</button>
       <button id="split" class="secondary" aria-label="拆开分轨" title="拆成鼓、贝斯、其他、人声，每层都能单独听">拆开分轨</button>
     </div>
   </div>
-  <div id="mapbox"><div id="rows" hidden></div><canvas id="map"></canvas></div>
+  <div id="steps" role="progressbar" aria-label="分析进度" aria-valuemin="0"></div>
+  <div id="mapbox"><div id="rows" hidden></div><div id="mapcell"><canvas id="map"></canvas><div id="partsHold" class="hold"></div><div id="mapHold" class="hold">全曲响度：算完频谱就画出来</div></div></div>
 </section>
 <section id="lanes" class="card">
   <div id="caps">
@@ -57,6 +62,15 @@
     </div>
   </div>
   <canvas id="zoom" tabindex="0" aria-label="乐曲细节波形与小节网格，左右拖动可定位播放位置"></canvas>
+  <div id="laneHold">
+    <div class="hold">频谱与卡点：算完频谱就画出来</div>
+    <div class="hold">拍点：认完拍子就画出来</div>
+    <div class="hold">小节：认完重拍就画出来</div>
+  </div>
+  <div id="fail" role="alert" hidden>
+    <b id="failTitle"></b><p id="failWhy"></p>
+    <div><button id="failRetry" type="button" class="main">重试</button><button id="failOther" type="button" class="secondary">换一首</button></div>
+  </div>
 </section>
 <section id="insights" class="card">
   <div id="insightBar">
@@ -79,6 +93,5 @@
   </div>
 </section>
 <footer id="say" class="quiet"></footer>
-<div id="wait"><b>正在分析这首歌</b><span class="quiet">大约 10 秒，首次分析完成后会自动缓存</span></div>
 <script type="module" src="听音.js"></script>
 </html>
