@@ -20,6 +20,12 @@ def cli(*args, env=None):
     return r.returncode, r.stdout, r.stderr
 
 
+def shut(s):
+    """关窗口的服务。它可能正叫着一个"做"：Windows 上要连子进程一起关，不然占着临时文件夹"""
+    if os.name == 'nt': subprocess.run(['taskkill', '/T', '/F', '/PID', str(s.pid)], capture_output=True)
+    s.kill(); s.wait(); s.stdout.close()
+
+
 def broken():
     """(说明, 改坏的谱)。每一份都只坏一处"""
     def m(say, f):
@@ -106,7 +112,7 @@ class 查谱和引擎(unittest.TestCase):
 
 class 命令行(unittest.TestCase):
     def setUp(self):
-        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.addCleanup(t.cleanup)
         self.dir = Path(t.name); self.p = self.dir / '编曲.json'
 
     def put(self, d, enc='utf-8'):
@@ -207,13 +213,13 @@ class 命令行(unittest.TestCase):
             self.assertEqual((d['速度'], d['混音']), (120, {'鼓': -3.0}))
             call('POST', 'undo', {}); self.assertEqual(now(), SCORE)
         finally:
-            s.kill(); s.wait(); s.stdout.close()
+            shut(s)
 
     def window(self):
         """开着的窗口：返回 (发请求, 关掉)"""
         import urllib.request
         s = subprocess.Popen([sys.executable, '-X', 'utf8', str(ROOT / '编曲/界面.py'), str(self.p)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8')
-        self.addCleanup(lambda: (s.kill(), s.wait(), s.stdout.close()))
+        self.addCleanup(shut, s)
         base, key = s.stdout.readline().strip().split('/编曲.html?k=')
         web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return lambda m, path, x=None: json.loads(web.open(urllib.request.Request(f'{base}/{path}?k={key}', None if x is None else json.dumps(x).encode(), {'Origin': base}, method=m)).read())
