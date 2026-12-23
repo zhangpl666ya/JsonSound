@@ -1,0 +1,6 @@
+# 编曲要的 Python 依赖（python 装.py 会自动装）。听音的模型不在这里，这一版不管。
+numpy>=1.26,<3
+scipy>=1.11,<2
+soundfile>=0.12,<1
+soxr>=0.3,<2
+pyloudnorm>=0.1.1,<0.3

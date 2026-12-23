@@ -48,6 +48,8 @@ header {
 #state { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
 #state.busy { color: var(--blue); font-weight: 600; }
 #state.bad { color: var(--amber); font-weight: 600; }
+#trouble { flex: none; padding: 9px 14px; border-left: 4px solid var(--amber); font-size: 13px; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; user-select: text; }
+#trouble[hidden] { display: none; }
 button.accent { background: var(--blue); color: #fff; font-weight: 600; }
 button.accent:hover { background: #1d438b; }
 

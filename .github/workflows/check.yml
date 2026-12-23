@@ -1,0 +1,92 @@
+# 全新的机器上，照文档从安装走到出声；再跑自测。不放声，不发布，不碰听音的模型。
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install-to-wav:
+    name: 从安装到成品 (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ['3.12']
+        include:              # 最新的和最老的各试一次
+          - { os: windows-latest, python: '3.14' }
+          - { os: ubuntu-latest, python: '3.10' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 一条命令安装
+        run: python 装.py
+      - name: 用 自测/编曲.json 出声
+        run: python 编曲/编曲.py 做 自测/编曲.json --json
+      - name: 成品不是静音（自测和示例）
+        shell: bash      # pwsh 只看最后一条的退出码
+        run: |
+          python 自测/验声.py 自测/出/成品.wav 20
+          python 自测/验声.py 示例/出/成品.wav 30
+      - name: 命令行自测
+        shell: bash
+        run: |
+          py=环境/配乐/.venv/bin/python; [ -f "$py" ] || py=环境/配乐/.venv/Scripts/python.exe
+          "$py" -m unittest 自测/test_agent_cli.py -v
+      - name: 桌面窗口：仓库里的 JsonSound.exe
+        if: runner.os == 'Windows'
+        run: python 自测/桌面窗口.py
+      - name: 桌面窗口：从源码重编也能成
+        if: always() && runner.os == 'Windows'
+        run: powershell -ExecutionPolicy Bypass -File 程序/做程序.ps1; if ($LASTEXITCODE) { exit 1 }; python 自测/桌面窗口.py
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: exe-${{ matrix.python }}
+          path: 程序/JsonSound.exe
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wav-${{ matrix.os }}-${{ matrix.python }}
+          path: 自测/出/成品.wav
+          retention-days: 7
+
+  windows-and-tests:
+    name: 原有自测和两个窗口 (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg
+      - run: python 装.py
+      - run: 环境/配乐/.venv/bin/python -m unittest 自测/test_fast_mix.py 自测/test_stage3_features.py -v
+      - run: 环境/配乐/.venv/bin/python -m unittest 自测/test_listen_steps.py -v
+      - run: node --test 自测/test_solo_audio.mjs
+      - run: npm i --no-save playwright && npx playwright install --with-deps chromium
+      - name: 听音窗口、编曲窗口（静音的无头浏览器）
+        run: |
+          export JSONSOUND_TEST_PYTHON="$PWD/环境/配乐/.venv/bin/python"
+          node 自测/听音窗口.mjs shots/listen
+          node 自测/编曲窗口.mjs shots/arrange
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          retention-days: 7

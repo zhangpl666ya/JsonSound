@@ -10,8 +10,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import importlib.util
+import 命令
+if __name__ == '__main__':
+    try:
+        命令.ready(__file__)
+    except 命令.Stop as e:
+        sys.exit(e.msg)
 _spec = importlib.util.spec_from_file_location('听音界面', HERE.parent / '听音/界面.py')
 J = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(J)      # 听音的小服务：serve、KEY、stay_open，两个窗口一套
+import 查谱, 留言, 音色包
 import 编曲 as B
 import 音色 as Y
 
@@ -26,18 +33,14 @@ def _repo_root():
     return Path(override).resolve() if override else HERE.parent
 
 
-def _env_dir():
-    override = os.environ.get('JSONSOUND_ENV_DIR')
-    return Path(override).resolve() if override else (_repo_root() / '环境')
-
-
-PY = Path(os.environ['JSONSOUND_ARR_PYTHON']).resolve() if os.environ.get('JSONSOUND_ARR_PYTHON') else (_env_dir() / '配乐/.venv/Scripts/python.exe')
+PY = 命令.env_python() or Path(sys.executable)
 sse_bus = J.SseBus()
 
 
 def instrument_catalog():
-    """从 音色.py 导出可用音色目录，供编曲界面选择。"""
-    return [{'名': k, '类': kd, '说': desc} for k, (kd, _, desc) in Y.INST.items()]
+    """从 音色.py 导出可用音色目录，供编曲界面选择。"有"：录音下载了没有"""
+    gone = set(音色包.lacking(Y.INST, 命令.bank))
+    return [{'名': k, '类': kd, '说': desc, '有': k not in gone} for k, (kd, _, desc) in Y.INST.items()]
 
 
 def find_jsoncut_exe():
@@ -84,7 +87,7 @@ def send_to_jsoncut(score_path, out_dir):
     """登记编曲并联动 JsonCut：优先调用运行中的 /api/jsonsound/import，否则启动 JsonCut.exe。"""
     score = Path(score_path).resolve()
     out_dir = Path(out_dir).resolve()
-    d = json.loads(score.read_text(encoding='utf-8'))
+    d = json.loads(score.read_text(encoding='utf-8-sig'))
     title = next((str(d[k]).strip() for k in ('名', '曲名', '标题') if isinstance(d.get(k), str) and str(d[k]).strip()), '') or score.parent.name
     layers_count = len(d.get('层') or [])
     bars_count = sum(int(s.get('小节', 0)) for s in (d.get('段落') or [])) or int((d.get('循环') or {}).get('小节', 0))
@@ -166,7 +169,7 @@ class Work:
     """谱一变就重新出声。正在出声时又变了，出完再出一遍"""
     def __init__(self, score, bus=None):
         self.score = Path(score).resolve()
-        self.out = self.score.parent / json.loads(self.score.read_text(encoding='utf-8')).get('出', '出')
+        self.out = self.score.parent / (查谱.read(self.score)[0] or {}).get('出', '出')      # 谱写坏了窗口也要能开，好告诉人哪里坏
         self.bus = bus if bus is not None else sse_bus
         self.lock = threading.Lock()
         self.busy = False
@@ -253,7 +256,7 @@ class Work:
             run_exc = None
             proc = None
             try:
-                d = json.loads(self.score.read_text(encoding='utf-8'))
+                d = json.loads(self.score.read_text(encoding='utf-8-sig'))
                 upto = 5 if d.get('段落') else 1
                 env = {**os.environ, 'PYTHONUTF8': '1', 'PYTHONUNBUFFERED': '1'}
                 proc = subprocess.Popen(
@@ -340,14 +343,14 @@ class Work:
     def sound(self):
         """谱里和声音有关的部分（留言不算：只留言不用重新出声）"""
         try:
-            d = json.loads(self.score.read_text(encoding='utf-8'))
+            d = json.loads(self.score.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             return None
         d.pop('留言', None)
         return json.dumps(d, sort_keys=True, ensure_ascii=False)
 
-    def watch(self):
-        """谱改了（窗口点的、AI 改的都算）：停 1 秒，没再变就出声"""
+    def watch(self, changed=lambda: None):
+        """谱改了（窗口点的、AI 改的都算）：停 1 秒，没再变就出声。changed：每次变了先叫它"""
         last, was = None, self.sound()
         while True:
             try:
@@ -362,6 +365,7 @@ class Work:
                             continue
                     except OSError:
                         continue
+                    changed()
                     now = self.sound()
                     if now is not None and now != was:
                         self.poke()
@@ -372,7 +376,7 @@ class Work:
 
 def view(score):
     """谱读成窗口好画的样子"""
-    d = json.loads(score.read_text(encoding='utf-8'))
+    d = json.loads(score.read_text(encoding='utf-8-sig'))
     sc = B.Score(score)
     mix = d.get('混音', {})
     layers = []
@@ -414,7 +418,7 @@ def view(score):
     pts = d.get('对点')
     if isinstance(pts, str):
         try:
-            pts = json.loads((score.parent / pts).read_text(encoding='utf-8'))
+            pts = json.loads((score.parent / pts).read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             pts = []
     marks = [{'秒': float(p['秒']) if '秒' in p else sc.at(p['在']), '轻重': p.get('轻重', ''), '动作': p.get('动作', '')} for p in pts or []]
@@ -438,47 +442,89 @@ def main():
     score_lock = threading.Lock()
 
     def load():
-        return json.loads(score.read_text(encoding='utf-8'))
+        return json.loads(score.read_text(encoding='utf-8-sig'))
 
     def write_score(d):
         tmp = score.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
         try:
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8')
-            os.replace(tmp, score)
+            命令.swap(tmp, score)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        known['谱'] = score.read_bytes()
+
+    def keep(raw):
+        """存一份，好撤销（只存音乐与混音改动）"""
+        hist.mkdir(parents=True, exist_ok=True)
+        (hist / f'{time.strftime("%m%d-%H%M%S")}-{time.time_ns() % 10 ** 9:09d}.json').write_bytes(raw)
+        for old in sorted(hist.glob('*.json'))[:-50]:
+            命令.drop(old)
+
+    def music(raw):
+        """谱里除了留言的部分；写坏了是 None"""
+        try:
+            d = json.loads(raw.decode('utf-8-sig')); d.pop('留言', None); return d
+        except (ValueError, AttributeError):
+            return None
+
+    known = {'谱': score.read_bytes()}                                  # 窗口最后见到的谱
+
+    def outside():
+        """谱在窗口外面变了（AI 改的）：把变之前的也存进撤销，不然人点一次撤销会退到更早，AI 改的全没了"""
+        raw = score.read_bytes()
+        if raw == known['谱']:
+            return
+        now, was = music(raw), music(known['谱'])
+        if now is None:                                                  # 正写到一半或写坏了：等它好了再算
+            return
+        if was is not None and now != was:
+            keep(known['谱'])
+        with 留言.hold(score):
+            留言.sync(score)                                             # 整份重写盖掉了人留的话：放回去
+        known['谱'] = score.read_bytes()
 
     def save(d):
-        """先把改之前的那份存起来，好撤销（只存音乐与混音改动）"""
-        hist.mkdir(parents=True, exist_ok=True)
-        (hist / f'{time.strftime("%m%d-%H%M%S")}-{time.time_ns() % 10 ** 6:06d}.json').write_bytes(score.read_bytes())
-        for old in sorted(hist.glob('*.json'))[:-50]:
-            old.unlink(missing_ok=True)
+        """先把改之前的那份存起来，好撤销"""
+        outside(); keep(score.read_bytes())
         write_score(d)
 
     def edit_notes(mutator):
-        """只改留言并直接写回，不进撤销栈；写前重读最新谱面避免覆盖并发修改"""
-        with score_lock:
+        """只改留言并直接写回，不进撤销栈；写前重读最新谱面避免覆盖并发修改。mutator 返回 False（不用改）或删掉的那几条"""
+        with score_lock, 留言.hold(score):
             for attempt in range(3):
                 st0 = score.stat()
                 d = load()
-                if not mutator(d):
+                gone = mutator(d)
+                if gone is False:
                     return
                 if attempt < 2:
                     st1 = score.stat()
                     if (st1.st_mtime_ns, st1.st_size) != (st0.st_mtime_ns, st0.st_size):
                         continue
                 write_score(d)
+                if 留言.sync(score, gone):
+                    known['谱'] = score.read_bytes()
                 return
+
+    checked = {'版': None, '错': ''}
+
+    def wrong(ver):
+        """谱现在有没有错，哪个字段：和命令行"查"同一套话。谱没变就不重查"""
+        if checked['版'] != ver:
+            try:
+                d, bad = 查谱.read(score)
+                bad = bad or [x for x in 查谱.check(d, Y.INST, B.Q, score.parent, 5 if d.get('段落') else 1) if x['级'] == '错']
+                checked.update(版=ver, 错=(查谱.line(bad[0]).split('  ', 1)[1] + (f'（共 {len(bad)} 处）' if len(bad) > 1 else '')) if bad else '')
+            except Exception as e:                                        # 正好写到一半：下次再查
+                return f'谱读不了：{e}'
+        return checked['错']
 
     def state(body, q):
         try:
             v, bad_ = view(score), ''
-        except SystemExit as e:
-            v, bad_ = None, f'谱有错：{e.code}'
-        except Exception as e:
-            v, bad_ = None, f'谱读不了：{e}'
+        except (SystemExit, Exception) as e:
+            v, bad_ = None, str(e)
         got = work.out / '结果.json'
         res = json.loads(got.read_text(encoding='utf-8')) if got.exists() else None
         if res is not None:
@@ -502,7 +548,8 @@ def main():
 
     def status(body, q):
         stamp = lambda p: p.stat().st_mtime_ns if p.exists() else 0
-        return {'谱版': stamp(score), '出版': stamp(work.out / '结果.json'), '正在': work.busy, '错': work.err, '记录': work.log, '进度': work.progress}
+        ver = stamp(score)
+        return {'谱版': ver, '谱错': wrong(ver), '出版': stamp(work.out / '结果.json'), '正在': work.busy, '错': work.err, '记录': work.log, '进度': work.progress}
 
     def toggle(body, q):
         """点一格：这段开着这层就关掉；关着就开，用这层离得最近的那段用的型（都没用过就用循环里的）"""
@@ -555,7 +602,7 @@ def main():
         item = {'在': x['在'], **({'到': x['到']} if x.get('到') else {}), **({'层': x['层']} if x.get('层') else {}), '话': words, '时': time.strftime('%m-%d %H:%M')}
         def add(d):
             d.setdefault('留言', []).append(item)
-            return True
+            return []
         edit_notes(add)
         return {'好': True}
 
@@ -563,24 +610,29 @@ def main():
         x = json.loads(body); i = int(x['第'])
         def remove(d):
             notes = d.get('留言', [])
-            if not (0 <= i < len(notes)):
+            if '话' in x and not (0 <= i < len(notes) and notes[i].get('话') == x['话'] and notes[i].get('在') == x['在']):
+                i_ = next((j for j, n in enumerate(notes) if n.get('话') == x['话'] and n.get('在') == x['在']), -1)      # 点之前 AI 删过别的，位置挪了
+            else:
+                i_ = i
+            if not (0 <= i_ < len(notes)):
                 return False
-            notes.pop(i)
+            gone = [notes.pop(i_)]
             if not notes:
                 d.pop('留言', None)
-            return True
+            return gone
         edit_notes(remove)
         return {'好': True}
 
     def undo(body, q):
         with score_lock:
+            outside()
             old = sorted(hist.glob('*.json')) if hist.exists() else []
             if not old:
                 return {'好': False, '说': '没有可以撤销的'}
             snap = old[-1]
             raw = snap.read_bytes()
             try:
-                prev = json.loads(raw.decode('utf-8'))
+                prev = json.loads(raw.decode('utf-8-sig'))
                 cur = load()
                 if cur.get('留言'):
                     prev['留言'] = cur['留言']
@@ -591,7 +643,8 @@ def main():
                 tmp = score.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
                 try:
                     tmp.write_bytes(raw)
-                    os.replace(tmp, score)
+                    命令.swap(tmp, score)
+                    known['谱'] = raw
                 except BaseException:
                     tmp.unlink(missing_ok=True)
                     raise
@@ -620,9 +673,9 @@ def main():
             y = dry + B.hall(sc, send.astype(np.float64))
             pk = float(np.abs(y).max())
             tmp = f.with_suffix('.tmp')
-            sf.write(tmp, (y / pk * .9 if pk > 0 else y).astype(np.float32), Y.SR, subtype='PCM_16', format='WAV'); os.replace(tmp, f)
+            sf.write(tmp, (y / pk * .9 if pk > 0 else y).astype(np.float32), Y.SR, subtype='PCM_16', format='WAV'); 命令.swap(tmp, f)
             for old in sorted(d.glob('*.wav'), key=lambda p: p.stat().st_mtime)[:-12]:
-                old.unlink(missing_ok=True)
+                命令.drop(old)
         return {'路径': f'听/挑/{f.name}'}
 
     def again(body, q):
@@ -677,10 +730,21 @@ def main():
             return send_to_jsoncut(score, work.out)
 
     res = work.out / '结果.json'
-    if not res.exists() or res.stat().st_mtime_ns < score.stat().st_mtime_ns:
-        work.poke()
-    threading.Thread(target=work.watch, daemon=True).start()
     work.out.mkdir(exist_ok=True)
+    with 留言.hold(score):
+        if 留言.sync(score): known['谱'] = score.read_bytes()
+    try:
+        fresh = res.stat().st_mtime_ns >= score.stat().st_mtime_ns and not json.loads(res.read_text(encoding='utf-8')).get('旧')
+    except (OSError, ValueError):
+        fresh = False
+    if not fresh:
+        work.poke()
+    def changed():
+        try:
+            with score_lock: outside()
+        except OSError:
+            pass
+    threading.Thread(target=work.watch, args=(changed,), daemon=True).start()
     base, st = J.serve({'GET /state': state, 'GET /status': status, 'PUT /toggle': toggle, 'PUT /mix': mix, 'PUT /tempo': tempo,
                         'PUT /instrument': instrument, 'POST /send_jsoncut': send_jsoncut, 'POST /note': note,
                         'PUT /unnote': unnote, 'POST /undo': undo, 'POST /again': again, 'POST /cancel': cancel, 'POST /listen': listen},
