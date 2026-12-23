@@ -43,6 +43,18 @@ jobs:
         run: |
           py=环境/配乐/.venv/bin/python; [ -f "$py" ] || py=环境/配乐/.venv/Scripts/python.exe
           "$py" -m unittest 自测/test_agent_cli.py -v
+      - name: 桌面窗口：仓库里的 JsonSound.exe
+        if: runner.os == 'Windows'
+        run: python 自测/桌面窗口.py
+      - name: 桌面窗口：从源码重编也能成
+        if: always() && runner.os == 'Windows'
+        run: powershell -ExecutionPolicy Bypass -File 程序/做程序.ps1; if ($LASTEXITCODE) { exit 1 }; python 自测/桌面窗口.py
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: exe-${{ matrix.python }}
+          path: 程序/JsonSound.exe
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: wav-${{ matrix.os }}-${{ matrix.python }}

@@ -46,6 +46,25 @@ def drop(p):
         pass
 
 
+@contextlib.contextmanager
+def locked(path, say=''):
+    """一次只让一个进程进来。进程死了锁自己放开"""
+    with open(path, 'a+b') as f:
+        if os.name == 'nt':
+            import msvcrt
+            def grab(): f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            def grab(): fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                grab(); break
+            except OSError:
+                if say: print(say, file=sys.stderr, flush=True); say = ''
+                time.sleep(.05)
+        yield
+
+
 def env_dir():
     if os.environ.get('JSONSOUND_ENV_DIR'):
         return Path(os.environ['JSONSOUND_ENV_DIR']).absolute()
@@ -148,6 +167,8 @@ def new(a):
         raise Stop(WRONG, f'已经有 {p}，不覆盖。换个名字')
     p.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / '示例/编曲.json', p)
+    import 留言
+    留言.forget(p)
     print(f'新谱：{p}\n出声：python 编曲/编曲.py 做 {show(p)}')
     return {'谱': str(p)}
 
@@ -165,16 +186,26 @@ def _wrong(msg):
     raise Stop(WRONG, msg)
 
 
+def saved(path):
+    """人留的话被整份重写盖掉了就放回去"""
+    import 留言
+    p = Path(path).absolute()
+    read(p)
+    with 留言.hold(p):
+        n = 留言.sync(p)
+    if n: print(f'人留的话有 {n} 条被整份重写盖掉了，已放回。改完一条，用 留言 {show(path)} --删 号 删', file=sys.stderr)
+
+
 def make(a):
+    saved(a.谱)
     d, hint = judge(a.谱, a.到)
     if a.json:
         import 查谱
         for x in hint: print(查谱.line(x))
     import 编曲 as B, soundfile as sf, numpy as np
     B.die = _wrong
-    B.do(a)
+    R = B.do(a)                                                         # 只说这次真做了的；结果.json 里可能还留着上一版的成品
     out = Path(a.谱).absolute().parent / d.get('出', '出')
-    R = json.loads((out / '结果.json').read_text(encoding='utf-8'))
     got = {'到': R['到'], '结果': str(out / '结果.json'), '步': {k: str(out / v) if isinstance(v, str) else [str(out / f) for _, f in v] for k, v in R['步'].items()},
            '时长': R.get('时长'), '每段响': R['每段响'], '对点': R['对点'], '提醒': hint + [{'级': '提醒', '在': '画面', '错': x, '改': ''} for x in R['提醒']],
            '留言': len(d.get('留言') or [])}
@@ -194,19 +225,21 @@ def ident(n):
 
 
 def notes(a):
+    import 留言
     p = Path(a.谱).absolute()
+    saved(a.谱)
     have = read(p).get('留言') or []
     if a.删:
         lost = [k for k in a.删 if k not in map(ident, have)]
         if lost:
             raise Stop(WRONG, f'没有这几号留言：{"、".join(lost)}。先看一遍：python 编曲/编曲.py 留言 {show(a.谱)}')
-        d = read(p); have = d.get('留言') or []                          # 写之前再读一次，不盖掉窗口刚存的
-        for k in a.删:
-            i = next((i for i, n in enumerate(have) if ident(n) == k), None)
-            if i is not None: have.pop(i)
-        if not have: d.pop('留言', None)
-        tmp = p.with_name(f'{p.name}.{os.getpid()}.tmp')
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8'); swap(tmp, p)
+        with 留言.hold(p):
+            d = read(p); have, gone = d.get('留言') or [], []            # 写之前再读一次，不盖掉窗口刚存的
+            for k in a.删:
+                i = next((i for i, n in enumerate(have) if ident(n) == k), None)
+                if i is not None: gone.append(have.pop(i))
+            if not have: d.pop('留言', None)
+            留言.write(p, d); 留言.sync(p, gone)
         print(f'删了 {len(a.删)} 条')
     got = [{'号': ident(n), **n} if isinstance(n, dict) else {'号': ident(n), '话': str(n)} for n in have]
     for n in got:

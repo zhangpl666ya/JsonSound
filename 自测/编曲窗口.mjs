@@ -23,6 +23,7 @@ const browser = await pw.chromium.launch({ args: ['--mute-audio'] });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 }), bad = [];
 page.on('pageerror', e => bad.push(e.message));
 const state = (re, ms = 40000) => page.waitForFunction(s => new RegExp(s).test(document.getElementById('state').textContent), re, { timeout: ms });
+const trouble = re => page.waitForFunction(s => { const e = document.getElementById('trouble'); return !e.hidden && new RegExp(s).test(e.textContent); }, re, { timeout: 40000 });
 const shot = async n => { if (shots) { await page.waitForTimeout(250); await page.screenshot({ path: path.join(shots, `${n}.png`) }); } };
 try {
   await page.goto(url); await state('已出声'); console.log('过  开窗自动出声');
@@ -37,10 +38,16 @@ try {
   await page.waitForFunction(() => !document.getElementById('list').textContent.includes('主旋律太吵')); console.log('过  AI 删掉留言，窗口跟着没了');
 
   const good = readFileSync(score, 'utf8');
-  writeFileSync(score, good.replace('圆低音', '圆底音')); await state('谱有错 层\\[2\\].乐器.*圆低音');
-  assert.ok(await page.locator('#wait').isHidden(), '上一版的画面还在'); await shot('2_谱改错了');
-  writeFileSync(score, good.slice(0, -3)); await state('谱有错 第 \\d+ 行'); assert.ok(await page.locator('#wait').isHidden());
-  writeFileSync(score, good); await state('已出声'); console.log('过  谱写坏：留着上一版，说清哪个字段；改回来就好');
+  writeFileSync(score, good.replace('圆低音', '圆底音')); await trouble('谱有错 层\\[2\\].乐器.*圆低音');
+  assert.ok(await page.locator('#wait').isHidden(), '上一版的画面还在');
+  for (const width of [1440, 1000]) {      // 错误要看得全，不靠悬停
+    await page.setViewportSize({ width, height: 900 });
+    const t = await page.evaluate(() => { const e = document.getElementById('trouble'); return e && !e.hidden ? { 字: e.textContent, 全: e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1 } : null; });
+    assert.ok(t?.全 && /层\[2\]\.乐器.*没有音色.*是不是想写"圆低音"/.test(t.字), `${width} 宽时看不全错误：${JSON.stringify(t)}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 }); await shot('2_谱改错了');
+  writeFileSync(score, good.slice(0, -3)); await trouble('谱有错 第 \\d+ 行'); assert.ok(await page.locator('#wait').isHidden());
+  writeFileSync(score, good); await state('已出声'); assert.ok(await page.locator('#trouble').isHidden()); console.log('过  谱写坏：留着上一版，说清哪个字段；改回来就好');
 
   edit(d => { d.混音.主旋律 = -3; }); assert.equal(cli('做', score).code, 0); await state('已出声');
   console.log('过  AI 和窗口同时出声，两边都成');

@@ -209,6 +209,59 @@ class 命令行(unittest.TestCase):
         finally:
             s.kill(); s.wait(); s.stdout.close()
 
+    def window(self):
+        """开着的窗口：返回 (发请求, 关掉)"""
+        import urllib.request
+        s = subprocess.Popen([sys.executable, '-X', 'utf8', str(ROOT / '编曲/界面.py'), str(self.p)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8')
+        self.addCleanup(lambda: (s.kill(), s.wait(), s.stdout.close()))
+        base, key = s.stdout.readline().strip().split('/编曲.html?k=')
+        web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return lambda m, path, x=None: json.loads(web.open(urllib.request.Request(f'{base}/{path}?k={key}', None if x is None else json.dumps(x).encode(), {'Origin': base}, method=m)).read())
+
+    def words(self):
+        return [n['话'] for n in json.loads(self.p.read_text(encoding='utf-8')).get('留言', [])]
+
+    def wait_words(self, want):
+        import time
+        end = time.time() + 15
+        while self.words() != want and time.time() < end: time.sleep(.2)
+        self.assertEqual(self.words(), want)
+
+    def test_AI整份重写不丢人的话_开着窗口(self):
+        self.put(SCORE); call = self.window()
+        stale = json.loads(self.p.read_text(encoding='utf-8'))          # AI 先读了一份
+        call('POST', 'note', {'在': '3.1', '话': '贝斯太闷'}); call('POST', 'note', {'在': '5.1', '话': '这里空一口'})
+        self.put({**stale, '速度': 100})                                 # 拿旧的那份整份写回
+        self.wait_words(['贝斯太闷', '这里空一口'])
+        self.assertEqual(json.loads(self.p.read_text(encoding='utf-8'))['速度'], 100)   # AI 改的也留着
+        h = json.loads(cli('留言', self.p, '--json')[1])['留言'][0]['号']
+        self.assertEqual(cli('留言', self.p, '--删', h)[0], 0)          # 说明白了要删，就真的没了
+        self.put({**json.loads(self.p.read_text(encoding='utf-8')), '速度': 90})
+        import time; time.sleep(3); self.wait_words(['这里空一口'])
+        call('PUT', 'unnote', {'第': 0, '在': '5.1', '话': '这里空一口'})   # 人自己在窗口里删，也不会回来
+        time.sleep(3); self.assertEqual(self.words(), [])
+        self.assertEqual(cli('做', self.p, '--到', '1')[0], 0); self.assertEqual(self.words(), [])
+
+    def test_AI整份重写不丢人的话_窗口关了(self):
+        note = {'在': '3.1', '话': '贝斯太闷'}
+        self.put({**SCORE, '留言': [note]}); cli('留言', self.p)          # AI 看过
+        self.put(SCORE)                                                  # 又拿没有留言的旧谱盖掉
+        code, out, err = cli('做', self.p, '--到', '1', '--json')
+        self.assertEqual(code, 0); self.assertEqual(self.words(), ['贝斯太闷']); self.assertIn('放回', err)
+        self.assertEqual(json.loads(out)['留言'], 1)
+
+    def test_只做一步不丢成品(self):
+        self.put(SCORE); self.assertEqual(cli('做', self.p)[0], 0)
+        f = self.dir / '出/结果.json'; full = json.loads(f.read_text(encoding='utf-8'))
+        got = json.loads(cli('做', self.p, '--到', '1', '--json')[1])
+        now = json.loads(f.read_text(encoding='utf-8'))
+        self.assertEqual((got['到'], list(got['步'])), (1, ['1']))         # 告诉 AI 的只有这次真做的
+        for k in ('听', '声部', '事件', '时长', '每段响', '对点'): self.assertEqual(now[k], full[k], k)
+        self.assertEqual(sorted(now['步']), list('12345')); self.assertFalse(now['旧'])     # 谱没变，成品还是新的
+        self.put({**SCORE, '速度': 100}); cli('做', self.p, '--到', '1')
+        self.assertTrue(json.loads(f.read_text(encoding='utf-8'))['旧'])    # 谱变了：成品留着，标明是上一版
+        cli('做', self.p); self.assertFalse(json.loads(f.read_text(encoding='utf-8'))['旧'])
+
     def test_登记(self):
         self.put(SCORE)
         code, out, err = cli('登记', self.p, '--json', env={'JSONSOUND_DATA_DIR': str(self.dir / '数据'), 'LOCALAPPDATA': str(self.dir / '数据'), 'XDG_DATA_HOME': str(self.dir / '数据')})

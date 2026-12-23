@@ -499,12 +499,17 @@ $('cancelRender').onclick = async () => {
     say(e.message);
   }
 };
+function trouble(text) {                 // 错误整句写在标题下面，不截断；没错就收起来
+  const box = $('trouble'), full = text && V ? `${text}（上一版还能接着听，改好会自己更新）` : text;
+  if (box.textContent === full) return;
+  box.textContent = full; box.hidden = !full; if (V) layout();
+}
 function showState(s) {
   const p = s.进度;
   const busyNow = !!(s.正在 || p?.busy);
   syncBusy(busyNow);
   const st = $('state');
-  st.title = s.谱错 || s.错 || '';
+  trouble(busyNow ? '' : s.谱错 ? `谱有错 ${s.谱错}` : s.错 ? `出声出错：${s.错}` : '');
   const cancelBtn = $('cancelRender');
   if (cancelBtn) cancelBtn.hidden = !busyNow;
   $('genStems').hidden = !R?.缺分轨 || busyNow;
@@ -515,13 +520,16 @@ function showState(s) {
   } else if (s.谱错 || s.错) {
     sseCancelledState = false;
     st.className = 'bad';
-    st.textContent = s.谱错 ? `谱有错 ${s.谱错}` : `出声出错：${s.错}`;
+    st.textContent = s.谱错 ? '谱有错' : '出声出错';
   } else if (p?.cancelled || sseCancelledState) {
     st.className = 'quiet';
     st.textContent = '已取消重渲';
   } else if (R?.缺分轨) {
     st.className = 'bad';
     st.textContent = '缺分轨文件（独奏/静音需先点「生成分轨」）';
+  } else if (R?.旧) {
+    st.className = 'bad';
+    st.textContent = '谱改过，成品还是上一版';
   } else {
     st.className = 'quiet';
     st.textContent = R ? `已出声 ${new Date(R.做于 * 1000).toLocaleTimeString().slice(0, -3)}` : '';
@@ -550,7 +558,7 @@ aliveEs.addEventListener('progress', async e => {
       sseCancelledState = false;
       if (p.err) {
         st.className = 'bad';
-        st.textContent = `出声出错：${p.err}`;
+        st.textContent = '出声出错';
       }
       await refresh();
     }

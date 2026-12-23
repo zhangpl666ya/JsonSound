@@ -14,7 +14,7 @@ import sys
 if __name__ == '__main__':          # 命令行先走这里：还没装依赖时也能说清楚缺什么
     import 命令
     sys.exit(命令.main(__file__))
-import contextlib, hashlib, json, math, os, re, shutil, subprocess, time
+import hashlib, json, math, os, re, shutil, subprocess, time
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -22,7 +22,7 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import 音色 as Y
-from 命令 import swap, drop
+from 命令 import swap, drop, locked
 from 音色 import SR, db, hp, lp, peq, sat, fade
 
 
@@ -633,42 +633,42 @@ def write(path, x):
     _write_wav_atomic(path, x, subtype='PCM_24', clip=True)
 
 
-@contextlib.contextmanager
-def alone(out):
-    """同一个"出"文件夹一次只让一个进程写：窗口自动重出时 AI 也在跑"做"，不排队会互删临时文件。进程死了锁自己放开"""
-    with open(out / '.锁', 'a+b') as f:
-        if os.name == 'nt':
-            import msvcrt
-            def grab(): f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            def grab(): fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        told = False
-        while True:
-            try:
-                grab(); break
-            except OSError:
-                if not told: told = True; print('另一个正在出这首，等它出完', file=sys.stderr, flush=True)
-                time.sleep(.2)
-        yield
-
-
 def do(a):
     """做，并把窗口要看的写进 出/结果.json（做到哪步、每步的文件、每层的音在哪、对点结果）"""
     sc = Score(a.谱)
     out = sc.path.parent / sc.d.get('出', '出')
     out.mkdir(exist_ok=True)
-    with alone(out):
-        _make(a, Score(a.谱), out)                             # 排到了再读谱：等的时候可能又改过
+    # 窗口自动重出时 AI 也在跑"做"：不排队会互删临时文件
+    with locked(out / '.锁', '另一个正在出这首，等它出完'):
+        return _make(a, Score(a.谱), out)                             # 排到了再读谱：等的时候可能又改过
 
 
 def _make(a, sc, out):
     R = {'做于': time.time(), '到': 0, '步': {}, '事件': {}, '点缀': [], '停': [], '对点': [], '每段响': [], '提醒': []}
+    mark = _cache_hash({k: v for k, v in sc.d.items() if k != '留言'})
     try:
         _do(a, sc, out, R)
+        return R
     finally:
-        tmp = out / f'结果.json.{os.getpid()}'
-        tmp.write_text(json.dumps(R, ensure_ascii=False), encoding='utf-8'); swap(tmp, out / '结果.json')
+        tell = {**R, '谱印': mark, '旧': False} if R['到'] == 5 else _with_last(out, R, mark, sc.path)
+        if tell:
+            tmp = out / f'结果.json.{os.getpid()}'
+            tmp.write_text(json.dumps(tell, ensure_ascii=False), encoding='utf-8'); swap(tmp, out / '结果.json')
+
+
+def _with_last(out, R, mark, path):
+    """没做到成品：上一版的成品、单听还在硬盘上，接着给窗口用，谱变过就标"旧"。一步都没做成就不动 结果.json"""
+    f = out / '结果.json'
+    try:
+        last = json.loads(f.read_text(encoding='utf-8')); newer = f.stat().st_mtime_ns > path.stat().st_mtime_ns
+    except (OSError, ValueError):
+        return R
+    if '5' not in (last.get('步') or {}) or not (out / '成品.wav').is_file():
+        return R
+    if not R['到']:
+        return None
+    fresh = {k: v for k, v in R.items() if k in ('做于', '提醒') or k == '事件' and v or k in ('点缀', '停') and R['到'] >= 4}
+    return {**last, **fresh, '步': {**last['步'], **R['步']}, '旧': last.get('旧', False) or (last['谱印'] != mark if '谱印' in last else not newer)}
 
 
 def lanes_of(L, evs):

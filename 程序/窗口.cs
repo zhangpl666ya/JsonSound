@@ -634,12 +634,19 @@ class Window : Form {
         Say("正在打开\n" + (arr ? Path.GetFileName(Path.GetDirectoryName(file)) : Path.GetFileNameWithoutExtension(file)), false);
         try { web.CoreWebView2.Stop(); } catch { }
         web.CoreWebView2.Navigate("about:blank");
-        var p = new Process { EnableRaisingEvents = true };
-        activeProc = p;
         var envDir = Environment.GetEnvironmentVariable("JSONSOUND_ENV_DIR");
         var envRoot = string.IsNullOrWhiteSpace(envDir) ? Path.GetFullPath(Here + @"..\环境") : Path.GetFullPath(envDir);
+        var py = Path.Combine(envRoot, arr ? @"配乐\.venv\Scripts\python.exe" : @"听音\.venv\Scripts\python.exe");
+        if (!File.Exists(py)) {                                    // 新电脑：说清缺哪一套、怎么办，不弹系统的"找不到文件"
+            opening = null;
+            Say(arr ? "这台电脑还没装编曲的环境\n\n在 JsonSound 文件夹里运行一次：python 装.py\n装好后重新打开就行"
+                    : "这台电脑没装听音的环境，打不开歌\n\n听音要另一套 Python 和模型，“python 装.py”只装编曲，不含它\n编曲.json 照常能打开\n\n缺：" + py, true);
+            return;
+        }
+        var p = new Process { EnableRaisingEvents = true };
+        activeProc = p;
         p.StartInfo = new ProcessStartInfo(
-            Path.Combine(envRoot, arr ? @"配乐\.venv\Scripts\python.exe" : @"听音\.venv\Scripts\python.exe"),
+            py,
             "\"" + Path.GetFullPath(Here + (arr ? @"..\编曲\界面.py" : @"..\听音\界面.py")) + "\" \"" + file + "\""
         ) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,

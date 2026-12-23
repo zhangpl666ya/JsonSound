@@ -18,7 +18,7 @@ if __name__ == '__main__':
         sys.exit(e.msg)
 _spec = importlib.util.spec_from_file_location('听音界面', HERE.parent / '听音/界面.py')
 J = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(J)      # 听音的小服务：serve、KEY、stay_open，两个窗口一套
-import 查谱, 音色包
+import 查谱, 留言, 音色包
 import 编曲 as B
 import 音色 as Y
 
@@ -480,7 +480,9 @@ def main():
             return
         if was is not None and now != was:
             keep(known['谱'])
-        known['谱'] = raw
+        with 留言.hold(score):
+            留言.sync(score)                                             # 整份重写盖掉了人留的话：放回去
+        known['谱'] = score.read_bytes()
 
     def save(d):
         """先把改之前的那份存起来，好撤销"""
@@ -488,18 +490,21 @@ def main():
         write_score(d)
 
     def edit_notes(mutator):
-        """只改留言并直接写回，不进撤销栈；写前重读最新谱面避免覆盖并发修改"""
-        with score_lock:
+        """只改留言并直接写回，不进撤销栈；写前重读最新谱面避免覆盖并发修改。mutator 返回 False（不用改）或删掉的那几条"""
+        with score_lock, 留言.hold(score):
             for attempt in range(3):
                 st0 = score.stat()
                 d = load()
-                if not mutator(d):
+                gone = mutator(d)
+                if gone is False:
                     return
                 if attempt < 2:
                     st1 = score.stat()
                     if (st1.st_mtime_ns, st1.st_size) != (st0.st_mtime_ns, st0.st_size):
                         continue
                 write_score(d)
+                if 留言.sync(score, gone):
+                    known['谱'] = score.read_bytes()
                 return
 
     checked = {'版': None, '错': ''}
@@ -597,7 +602,7 @@ def main():
         item = {'在': x['在'], **({'到': x['到']} if x.get('到') else {}), **({'层': x['层']} if x.get('层') else {}), '话': words, '时': time.strftime('%m-%d %H:%M')}
         def add(d):
             d.setdefault('留言', []).append(item)
-            return True
+            return []
         edit_notes(add)
         return {'好': True}
 
@@ -611,10 +616,10 @@ def main():
                 i_ = i
             if not (0 <= i_ < len(notes)):
                 return False
-            notes.pop(i_)
+            gone = [notes.pop(i_)]
             if not notes:
                 d.pop('留言', None)
-            return True
+            return gone
         edit_notes(remove)
         return {'好': True}
 
@@ -725,7 +730,14 @@ def main():
             return send_to_jsoncut(score, work.out)
 
     res = work.out / '结果.json'
-    if not res.exists() or res.stat().st_mtime_ns < score.stat().st_mtime_ns:
+    work.out.mkdir(exist_ok=True)
+    with 留言.hold(score):
+        if 留言.sync(score): known['谱'] = score.read_bytes()
+    try:
+        fresh = res.stat().st_mtime_ns >= score.stat().st_mtime_ns and not json.loads(res.read_text(encoding='utf-8')).get('旧')
+    except (OSError, ValueError):
+        fresh = False
+    if not fresh:
         work.poke()
     def changed():
         try:
@@ -733,7 +745,6 @@ def main():
         except OSError:
             pass
     threading.Thread(target=work.watch, args=(changed,), daemon=True).start()
-    work.out.mkdir(exist_ok=True)
     base, st = J.serve({'GET /state': state, 'GET /status': status, 'PUT /toggle': toggle, 'PUT /mix': mix, 'PUT /tempo': tempo,
                         'PUT /instrument': instrument, 'POST /send_jsoncut': send_jsoncut, 'POST /note': note,
                         'PUT /unnote': unnote, 'POST /undo': undo, 'POST /again': again, 'POST /cancel': cancel, 'POST /listen': listen},
