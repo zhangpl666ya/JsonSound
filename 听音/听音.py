@@ -95,7 +95,10 @@ def dump(p, data):
 
 
 def ff(args, what):
-    r = subprocess.run([FFMPEG, '-v', 'error', '-nostdin', *args, '-'], capture_output=True)
+    try:
+        r = subprocess.run([FFMPEG, '-v', 'error', '-nostdin', *args, '-'], capture_output=True)
+    except OSError:
+        die(f'找不到 ffmpeg（{FFMPEG}）：装一个，或用环境变量 JSONSOUND_FFMPEG 指给它')
     if r.returncode or not r.stdout:
         die(f'{what}：{r.stderr.decode("utf-8", "replace").strip()[-400:] or "没有内容"}')
     return r.stdout
@@ -310,10 +313,17 @@ def draw(path, bars, B, freq, ts, acc, per=16):
     return files
 
 
-def hear(src):
+HEAR_STEPS = ('读取声音', '认拍子和重拍', '算频谱和响度')
+
+
+def hear(src, say=lambda step: None):
+    """say：每开始一步就叫一声（HEAR_STEPS 里的名字），窗口拿它显示走到哪了"""
+    say(HEAR_STEPS[0])
     y = audio(src)
+    say(HEAR_STEPS[1])
     beats, downs, score = track(y)
     bars, meter, unit = make_bars(beats, downs, len(y) / SR)
+    say(HEAR_STEPS[2])
     B, freq, ts = spectrum(y)
     describe(bars, B, freq, ts)
     sheet = {'歌': str(Path(src).resolve()), '时长': round(len(y) / SR, 3), '速度': round(60 * meter / unit, 1), '每小节拍': meter, '小节': bars, '轻重': force(y, bars), '重音': accents(bars, B, ts)}
@@ -330,7 +340,7 @@ def _data_root():
     override = os.environ.get('JSONSOUND_DATA_DIR')
     if override:
         return Path(override).resolve()
-    return Path(os.environ['LOCALAPPDATA']) / '听音改片'
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / '.local/share') / '听音改片'
 
 
 KEPT = _data_root()
@@ -385,7 +395,7 @@ def lyrics(src):
         return load(f)
     py = _env_python('听段')
     try:
-        r = subprocess.run([py, HERE / '听词.py', Path(src).resolve()], capture_output=True, encoding='utf-8', errors='replace', timeout=600, creationflags=subprocess.CREATE_NO_WINDOW)
+        r = subprocess.run([py, HERE / '听词.py', Path(src).resolve()], capture_output=True, encoding='utf-8', errors='replace', timeout=600, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         got = json.loads(r.stdout.splitlines()[-1]) if r.returncode == 0 else None
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
         return {'错': str(e)[:200]}
@@ -411,7 +421,7 @@ def layers(src, make=False, again=False):
         box.mkdir(parents=True, exist_ok=True)
         py = _env_python('分轨')
         try:
-            r = subprocess.run([py, HERE / '拆层.py', Path(src).resolve(), d], capture_output=True, encoding='utf-8', errors='replace', timeout=1200, creationflags=subprocess.CREATE_NO_WINDOW)
+            r = subprocess.run([py, HERE / '拆层.py', Path(src).resolve(), d], capture_output=True, encoding='utf-8', errors='replace', timeout=1200, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (OSError, subprocess.TimeoutExpired) as e:
             return {'错': str(e)[:200]}
         if not (d / '层.json').exists():

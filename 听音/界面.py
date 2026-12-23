@@ -28,6 +28,11 @@ class Once:
                 self.got = self.make()
             return self.got
 
+    def forget(self):
+        """上次没成，忘掉，下次来要就重新算"""
+        with self.lock:
+            self.got = None
+
 
 def song_wav(src, start=0, length=None):
     """和"听音"用同一种解法解出来的声音，时间才对得上；放临时文件里，退出时删掉"""
@@ -79,6 +84,42 @@ class SseBus:
                     q.put_nowait(payload)
                 except queue.Full:
                     pass
+
+
+class Steps:
+    """分析走到哪一步。只记真的在做的步骤，一有变化就把整张表推给页面（后开的页面也能立刻拿到最新的一张）。
+    每步的 态：等 / 正在 / 好 / 跳过 / 错；说：为什么跳过或没成；起：这步开始的时刻（毫秒）；底：没有它整页都看不了"""
+    def __init__(self, bus, song, base, more):
+        self.bus, self.song, self.lock = bus, song, threading.Lock()
+        self.rows = [{'名': n, '态': '等', '底': n in base} for n in (*base, *more)]
+        self._tell()
+
+    def _tell(self):
+        self.bus.publish('steps', {'歌': self.song, '步': [dict(r) for r in self.rows]})
+
+    def set(self, name, how, why=''):
+        with self.lock:
+            r = next(r for r in self.rows if r['名'] == name)
+            r.pop('说', None); r.pop('起', None)
+            r['态'] = how
+            if why:
+                r['说'] = str(why)[:300]
+            if how == '正在':
+                r['起'] = int(time.time() * 1000)
+            self._tell()
+
+    def begin(self, name):
+        """开始这一步；正在做的上一步就是做完了"""
+        for r in list(self.rows):
+            if r['态'] == '正在':
+                self.set(r['名'], '好')
+        self.set(name, '正在')
+
+    def how(self, name):
+        return next(r['态'] for r in self.rows if r['名'] == name)
+
+    def of(self, how):
+        return [r['名'] for r in self.rows if r['态'] == how]
 
 
 def serve(routes, folders, watch=None, stay=8, bus=None):
@@ -289,7 +330,7 @@ def main():
         return {**sheet, '名': src.stem, '歌': str(src), '认': song_id}, data
 
     def listen():
-        sheet, unit, (B, freq, ts), net = ting.hear(src)
+        sheet, unit, (B, freq, ts), net = ting.hear(src, say=steps.begin)
         import numpy as np
         D = 10 * np.log10(B + 1e-9)
         top = np.percentile(D, 99.7)
@@ -390,6 +431,8 @@ def main():
                     for p in sec_info['段']:
                         bars_copy[near(p['起']) - 1]['段'] = p['名']
                 res = {'行': rows, '每小节': table, '段': ting.sections_of(bars_copy, table)}
+                if isinstance(sec_info, dict) and sec_info.get('错'):
+                    return {'编曲表': res}   # 段落这次没认出来：先给看，不存，重试成了再带上段名
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 tmp = cache_file.with_suffix(f'.{os.getpid()}')
                 tmp.write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8'); os.replace(tmp, cache_file)
@@ -409,7 +452,7 @@ def main():
                 j = near(z) - 1 if z is not None and z < bars_copy[-1]['止'] - .5 * unit else bars_copy[-1]['号'] if z is not None else None
                 for b in bars_copy[i - 1:j or i]:
                     b['高潮'] = True
-        p_data = parts.got if parts.got is not None else get_parts()
+        p_data = parts()   # 还在认就等它，不另跑一遍模型
         req = {}
         if body:
             try:
@@ -449,19 +492,74 @@ def main():
     splitting = Once(lambda: split(True))   # 连按两下也只拆一次
     heard, wav, parts = Once(analyse), Once(cached_wav), Once(get_parts)
     lyrics_once = Once(get_lyrics)
-    def bg_analyse():
-        heard()
-        time.sleep(1.5)   # 先让首屏与音频播放完全稳定，再在后台低优先级跑段落模型
-        parts()
-        lyrics_once()
-    threading.Thread(target=bg_analyse, daemon=True).start()
-    threading.Thread(target=wav, daemon=True).start()
+    PARTS, WORDS = '认段落和风格', '认歌词'
+    bus = SseBus()
+    steps = Steps(bus, src.stem, ting.HEAR_STEPS, (PARTS, WORDS))
+    walking = threading.Lock()
+
+    def split_now(body, q):
+        got = splitting()
+        if isinstance(got, dict):
+            splitting.forget()   # 没拆成的不留着，再点就真的再拆一次
+        return got
+
+    def extra(name, job):
+        """段落、歌词：没成也不耽误别的。模型没装、没显卡是这台电脑做不了，算跳过；别的才算没成"""
+        steps.begin(name)
+        try:
+            got = job()
+            why = got.get('错') or ''
+            skipped = got.get('原因', '商业安全模式') if got.get('跳过') else ''
+        except (Exception, SystemExit) as e:
+            why, skipped = str(getattr(e, 'msg', e)) or type(e).__name__, ''
+        if why and not ting._env_python('听段').is_file():
+            why, skipped = '', '这台电脑没装这个模型（环境/听段）'
+        elif '英伟达' in why:
+            why, skipped = '', why
+        steps.set(name, '错' if why else '跳过' if skipped else '好', why or skipped)
+
+    def walk():
+        with walking:
+            if any(steps.how(n) != '好' for n in ting.HEAR_STEPS):
+                try:
+                    heard()
+                except (Exception, SystemExit) as e:
+                    now = (steps.of('正在') or steps.of('等'))[0]
+                    print(f'{now}：{getattr(e, "msg", e)}')
+                    return steps.set(now, '错', getattr(e, 'msg', None) or e)
+                for n in ting.HEAR_STEPS:   # 听过的歌直接读记录，不会一步步报
+                    if steps.how(n) != '好':
+                        steps.set(n, '好')
+                time.sleep(1.5)   # 先让首屏与音频播放完全稳定，再在后台低优先级跑段落模型
+            for name, job in ((PARTS, parts), (WORDS, lyrics_once)):
+                if steps.how(name) == '等':
+                    extra(name, job)
+
+    def retry(body, q):
+        """没成的那几步重来一遍"""
+        bad = steps.of('错')
+        for n in bad:
+            if n in (PARTS, WORDS):
+                (parts if n == PARTS else lyrics_once).forget()
+            steps.set(n, '等')
+        if bad:
+            threading.Thread(target=walk, daemon=True).start()
+        return {'重来': bad}
+
+    threading.Thread(target=walk, daemon=True).start()
+
+    def ready_wav():
+        try:
+            wav()
+        except (Exception, SystemExit) as e:
+            print(f'解声音：{getattr(e, "msg", e)}')
+    threading.Thread(target=ready_wav, daemon=True).start()
     base, state = serve({'GET /state': state_payload, 'PUT /marks': mark, 'GET /sections': lambda b, q: parts(),
                          'GET /lyrics': lambda b, q: lyrics_once(), 'GET /arrangement': lambda b, q: get_arrangement(),
                          'POST /template': make_template, 'POST /open_arrangement': open_arrangement,
                          'GET /data': lambda b, q: ('application/octet-stream', heard()[1]), 'GET /song': lambda b, q: wav(),
-                         'GET /layers': lambda b, q: split(False), 'POST /layers': lambda b, q: splitting(), 'GET /layer': lambda b, q: Path(ting.layers(src)[int(q['n'])]['文件']),
-                         'GET /hits': lambda b, q: get_hits()}, {'/': HERE / '页面'})
+                         'GET /layers': lambda b, q: split(False), 'POST /layers': split_now, 'POST /retry': retry, 'GET /layer': lambda b, q: Path(ting.layers(src)[int(q['n'])]['文件']),
+                         'GET /hits': lambda b, q: get_hits()}, {'/': HERE / '页面'}, bus=bus)
     stay_open(f'{base}/听音.html?k={KEY}', state)
 
 
