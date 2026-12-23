@@ -349,8 +349,8 @@ class Work:
         d.pop('留言', None)
         return json.dumps(d, sort_keys=True, ensure_ascii=False)
 
-    def watch(self):
-        """谱改了（窗口点的、AI 改的都算）：停 1 秒，没再变就出声"""
+    def watch(self, changed=lambda: None):
+        """谱改了（窗口点的、AI 改的都算）：停 1 秒，没再变就出声。changed：每次变了先叫它"""
         last, was = None, self.sound()
         while True:
             try:
@@ -365,6 +365,7 @@ class Work:
                             continue
                     except OSError:
                         continue
+                    changed()
                     now = self.sound()
                     if now is not None and now != was:
                         self.poke()
@@ -447,17 +448,43 @@ def main():
         tmp = score.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
         try:
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8')
-            os.replace(tmp, score)
+            命令.swap(tmp, score)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+        known['谱'] = score.read_bytes()
+
+    def keep(raw):
+        """存一份，好撤销（只存音乐与混音改动）"""
+        hist.mkdir(parents=True, exist_ok=True)
+        (hist / f'{time.strftime("%m%d-%H%M%S")}-{time.time_ns() % 10 ** 9:09d}.json').write_bytes(raw)
+        for old in sorted(hist.glob('*.json'))[:-50]:
+            命令.drop(old)
+
+    def music(raw):
+        """谱里除了留言的部分；写坏了是 None"""
+        try:
+            d = json.loads(raw.decode('utf-8-sig')); d.pop('留言', None); return d
+        except (ValueError, AttributeError):
+            return None
+
+    known = {'谱': score.read_bytes()}                                  # 窗口最后见到的谱
+
+    def outside():
+        """谱在窗口外面变了（AI 改的）：把变之前的也存进撤销，不然人点一次撤销会退到更早，AI 改的全没了"""
+        raw = score.read_bytes()
+        if raw == known['谱']:
+            return
+        now, was = music(raw), music(known['谱'])
+        if now is None:                                                  # 正写到一半或写坏了：等它好了再算
+            return
+        if was is not None and now != was:
+            keep(known['谱'])
+        known['谱'] = raw
 
     def save(d):
-        """先把改之前的那份存起来，好撤销（只存音乐与混音改动）"""
-        hist.mkdir(parents=True, exist_ok=True)
-        (hist / f'{time.strftime("%m%d-%H%M%S")}-{time.time_ns() % 10 ** 6:06d}.json').write_bytes(score.read_bytes())
-        for old in sorted(hist.glob('*.json'))[:-50]:
-            old.unlink(missing_ok=True)
+        """先把改之前的那份存起来，好撤销"""
+        outside(); keep(score.read_bytes())
         write_score(d)
 
     def edit_notes(mutator):
@@ -593,6 +620,7 @@ def main():
 
     def undo(body, q):
         with score_lock:
+            outside()
             old = sorted(hist.glob('*.json')) if hist.exists() else []
             if not old:
                 return {'好': False, '说': '没有可以撤销的'}
@@ -610,7 +638,8 @@ def main():
                 tmp = score.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
                 try:
                     tmp.write_bytes(raw)
-                    os.replace(tmp, score)
+                    命令.swap(tmp, score)
+                    known['谱'] = raw
                 except BaseException:
                     tmp.unlink(missing_ok=True)
                     raise
@@ -639,9 +668,9 @@ def main():
             y = dry + B.hall(sc, send.astype(np.float64))
             pk = float(np.abs(y).max())
             tmp = f.with_suffix('.tmp')
-            sf.write(tmp, (y / pk * .9 if pk > 0 else y).astype(np.float32), Y.SR, subtype='PCM_16', format='WAV'); os.replace(tmp, f)
+            sf.write(tmp, (y / pk * .9 if pk > 0 else y).astype(np.float32), Y.SR, subtype='PCM_16', format='WAV'); 命令.swap(tmp, f)
             for old in sorted(d.glob('*.wav'), key=lambda p: p.stat().st_mtime)[:-12]:
-                old.unlink(missing_ok=True)
+                命令.drop(old)
         return {'路径': f'听/挑/{f.name}'}
 
     def again(body, q):
@@ -698,7 +727,12 @@ def main():
     res = work.out / '结果.json'
     if not res.exists() or res.stat().st_mtime_ns < score.stat().st_mtime_ns:
         work.poke()
-    threading.Thread(target=work.watch, daemon=True).start()
+    def changed():
+        try:
+            with score_lock: outside()
+        except OSError:
+            pass
+    threading.Thread(target=work.watch, args=(changed,), daemon=True).start()
     work.out.mkdir(exist_ok=True)
     base, st = J.serve({'GET /state': state, 'GET /status': status, 'PUT /toggle': toggle, 'PUT /mix': mix, 'PUT /tempo': tempo,
                         'PUT /instrument': instrument, 'POST /send_jsoncut': send_jsoncut, 'POST /note': note,

@@ -4,7 +4,7 @@
     2 装 requirements.txt 里的依赖
     3 下载基本音色包：34 MB 真乐器录音，CC0-1.0（公有领域，可商用）
     4 拿 示例/编曲.json 出一次声，确认不是静音
-要 Python 3.10 到 3.13。--全部音色：把 540 MB 都下了（含钢琴、弦乐、管乐）；--不下音色：只装依赖。
+要 Python 3.10 到 3.14。--全部音色：把 540 MB 都下了（含钢琴、弦乐、管乐）；--不下音色：只装依赖。
 不装听音的模型：那几个很大，其中 SongFormer 和 MuQ-MuLan 不许商用。
 断了再跑一次，接着上次的做。退出码：0 装好了；1 出错；3 缺东西（写明缺什么）。
 """
@@ -36,8 +36,8 @@ def main():
     if works(py):
         say(f'1/4 环境已经有了：{py}\n2/4 依赖都在')
     else:
-        if not (3, 10) <= sys.version_info[:2] <= (3, 13):
-            stop(f'这个 Python 是 {sys.version.split()[0]}，要 3.10 到 3.13（https://www.python.org/downloads/）')
+        if not (3, 10) <= sys.version_info[:2] <= (3, 14):
+            stop(f'这个 Python 是 {sys.version.split()[0]}，要 3.10 到 3.14（https://www.python.org/downloads/）')
         home = 命令.env_dir() / '配乐/.venv'
         if py is None:
             say(f'1/4 建环境：{home}')

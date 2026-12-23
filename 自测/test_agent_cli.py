@@ -71,19 +71,22 @@ def fine():
 
 class 查谱和引擎(unittest.TestCase):
     """真拿引擎做一遍：引擎停的查谱要报错，引擎做得出的查谱不许报错"""
+    @classmethod
+    def setUpClass(cls):                                               # 共用一个"出"：没改的层走缓存，快得多
+        t = tempfile.TemporaryDirectory(); cls.addClassCleanup(t.cleanup); cls.dir = Path(t.name)
+
     def engine(self, d):
-        with tempfile.TemporaryDirectory() as t:
-            p = Path(t) / '编曲.json'; p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
-            old, out = B.die, sys.stdout
-            def die(msg): raise ValueError(msg)
-            B.die = die
-            with open(os.devnull, 'w', encoding='utf-8') as sys.stdout:
-                try:
-                    B.do(type('A', (), {'谱': str(p), '到': 5})); return None
-                except Exception as e:
-                    return e
-                finally:
-                    B.die, sys.stdout = old, out
+        p = self.dir / '编曲.json'; p.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+        old, out = B.die, sys.stdout
+        def die(msg): raise ValueError(msg)
+        B.die = die
+        with open(os.devnull, 'w', encoding='utf-8') as sys.stdout:
+            try:
+                B.do(type('A', (), {'谱': str(p), '到': 5})); return None
+            except Exception as e:
+                return e
+            finally:
+                B.die, sys.stdout = old, out
 
     def test_坏的(self):
         for say, d in broken():
@@ -122,14 +125,14 @@ class 命令行(unittest.TestCase):
 
     def test_一次说全而且不碰旧成品(self):
         d = copy.deepcopy(SCORE); d['层'][2]['乐器'] = '橡皮底音'; d['段落'][1]['用']['鼓'] = 'B'
-        self.put(d); (self.dir / '出').mkdir(); (self.dir / '出/结果.json').write_text('{"旧":1}')
+        self.put(d); (self.dir / '出').mkdir(); (self.dir / '出/结果.json').write_text('{"旧":1}', encoding='utf-8')
         code, out, err = cli('做', self.p, '--json')
         got = json.loads(out)
         self.assertEqual(code, 2)
         self.assertEqual({x['在'] for x in got['错']}, {'层[2].乐器', '段落[1].用.鼓'})
         self.assertIn('橡皮低音', next(x['改'] for x in got['错'] if x['在'] == '层[2].乐器'))
         self.assertIn('层[2].乐器', err.strip().splitlines()[-1])       # 窗口拿最后一行给人看
-        self.assertEqual((self.dir / '出/结果.json').read_text(), '{"旧":1}')
+        self.assertEqual((self.dir / '出/结果.json').read_text(encoding='utf-8'), '{"旧":1}')
 
     def test_写坏的JSON说行列(self):
         self.p.write_text('{"速度": 120,\n "层": [}', encoding='utf-8')
@@ -172,6 +175,39 @@ class 命令行(unittest.TestCase):
         self.assertEqual([p.returncode for p in ps], [0, 0, 0])
         self.assertTrue(all(json.loads(o)['好'] for o in outs))
         self.assertEqual([f.name for f in (self.dir / '出').rglob('*.tmp*')], [])
+
+    def test_窗口正在读旧成品(self):
+        """Windows 上文件被人读着时换不掉：要等，不能整个失败"""
+        self.put(SCORE); (self.dir / '出').mkdir(); f = self.dir / '出/成品.wav'; f.write_bytes(b'old')
+        import threading, time
+        held = open(f, 'rb')
+        if os.name == 'nt':
+            (self.dir / 'x').write_bytes(b'')
+            with self.assertRaises(PermissionError): os.replace(self.dir / 'x', f)
+        p = subprocess.Popen([*CLI, '做', str(self.p), '--json'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        end = time.time() + 120
+        while p.poll() is None and not list((self.dir / '出').glob('成品.*.tmp.wav')) and time.time() < end: time.sleep(.05)
+        time.sleep(1); held.close()
+        out = p.communicate(timeout=120)[0]
+        self.assertEqual(p.returncode, 0, out); self.assertFalse(json.loads(out)['静音'])
+
+    def test_撤销一次退一步(self):
+        """人改、AI 改、人撤销：只退 AI 那一步，再撤一次才退人那一步"""
+        import time, urllib.request
+        self.put(SCORE)
+        s = subprocess.Popen([sys.executable, '-X', 'utf8', str(ROOT / '编曲/界面.py'), str(self.p)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8')
+        try:
+            base, key = s.stdout.readline().strip().split('/编曲.html?k=')
+            web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            call = lambda m, path, x: web.open(urllib.request.Request(f'{base}/{path}?k={key}', json.dumps(x).encode(), {'Origin': base}, method=m)).read()
+            now = lambda: json.loads(self.p.read_text(encoding='utf-8'))
+            call('PUT', 'mix', {'层': '鼓', '响': -3})
+            self.put({**now(), '速度': 90})                               # AI 改
+            call('POST', 'undo', {}); d = now()
+            self.assertEqual((d['速度'], d['混音']), (120, {'鼓': -3.0}))
+            call('POST', 'undo', {}); self.assertEqual(now(), SCORE)
+        finally:
+            s.kill(); s.wait(); s.stdout.close()
 
     def test_登记(self):
         self.put(SCORE)

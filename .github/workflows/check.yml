@@ -13,18 +13,22 @@ concurrency:
 
 jobs:
   install-to-wav:
-    name: 从安装到成品 (${{ matrix.os }})
+    name: 从安装到成品 (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
+        python: ['3.12']
+        include:              # 最新的和最老的各试一次
+          - { os: windows-latest, python: '3.14' }
+          - { os: ubuntu-latest, python: '3.10' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - name: 一条命令安装
         run: python 装.py
       - name: 用 自测/编曲.json 出声
@@ -41,7 +45,7 @@ jobs:
           "$py" -m unittest 自测/test_agent_cli.py -v
       - uses: actions/upload-artifact@v4
         with:
-          name: wav-${{ matrix.os }}
+          name: wav-${{ matrix.os }}-${{ matrix.python }}
           path: 自测/出/成品.wav
           retention-days: 7
 

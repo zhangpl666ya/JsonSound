@@ -27,6 +27,25 @@ class Stop(Exception):
         super().__init__(msg); self.code, self.msg, self.more = code, msg, more
 
 
+def swap(tmp, dst, wait=15):
+    """写好的临时文件换上去。Windows 上窗口正在读旧的那份时换不了，等它读完"""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            return os.replace(tmp, dst)
+        except PermissionError:
+            if time.monotonic() > end: raise
+            time.sleep(.1)
+
+
+def drop(p):
+    """删掉不要的旧文件。Windows 上还有人在读就先留着，下次再删"""
+    try:
+        Path(p).unlink(missing_ok=True)
+    except PermissionError:
+        pass
+
+
 def env_dir():
     if os.environ.get('JSONSOUND_ENV_DIR'):
         return Path(os.environ['JSONSOUND_ENV_DIR']).absolute()
@@ -187,7 +206,7 @@ def notes(a):
             if i is not None: have.pop(i)
         if not have: d.pop('留言', None)
         tmp = p.with_name(f'{p.name}.{os.getpid()}.tmp')
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8'); os.replace(tmp, p)
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding='utf-8'); swap(tmp, p)
         print(f'删了 {len(a.删)} 条')
     got = [{'号': ident(n), **n} if isinstance(n, dict) else {'号': ident(n), '话': str(n)} for n in have]
     for n in got:

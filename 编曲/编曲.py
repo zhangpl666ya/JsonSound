@@ -22,6 +22,7 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import 音色 as Y
+from 命令 import swap, drop
 from 音色 import SR, db, hp, lp, peq, sat, fade
 
 
@@ -319,7 +320,7 @@ def _save_npz_atomic(path, compressed=False, **arrays):
                 np.savez_compressed(f, **arrays)
             else:
                 np.savez(f, **arrays)
-        os.replace(tmp, path)
+        swap(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -341,7 +342,7 @@ def _cleanup_cache(cache_dir):
     if len(entries) > CACHE_MAX_ENTRIES:
         entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         for old in entries[CACHE_MAX_ENTRIES:]:
-            old.unlink(missing_ok=True)
+            drop(old)
 
 
 def _load_manifest(cache_dir):
@@ -358,7 +359,7 @@ def _save_manifest(cache_dir, manifest):
     tmp = mf.with_name(f'manifest.{os.getpid()}.tmp.json')
     try:
         tmp.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
-        os.replace(tmp, mf)
+        swap(tmp, mf)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -622,7 +623,7 @@ def _write_wav_atomic(path, data, subtype='PCM_24', clip=True):
     try:
         arr = np.clip(data, -1, 1) if clip else data
         sf.write(tmp, arr, SR, subtype=subtype, format='WAV')
-        os.replace(tmp, path)
+        swap(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -667,7 +668,7 @@ def _make(a, sc, out):
         _do(a, sc, out, R)
     finally:
         tmp = out / f'结果.json.{os.getpid()}'
-        tmp.write_text(json.dumps(R, ensure_ascii=False), encoding='utf-8'); os.replace(tmp, out / '结果.json')
+        tmp.write_text(json.dumps(R, ensure_ascii=False), encoding='utf-8'); swap(tmp, out / '结果.json')
 
 
 def lanes_of(L, evs):
@@ -804,7 +805,7 @@ def _do(a, sc, out, R):
             R['步'].setdefault('1', []).append([lname, f'1_循环/{fn}'])
         for f in d1.glob('*.wav'):
             if f.name not in written_step1:
-                f.unlink(missing_ok=True)
+                drop(f)
         manifest['step1_hash'] = step1_hash
         _save_manifest(cache_dir, manifest)
 
@@ -1056,7 +1057,7 @@ def _do(a, sc, out, R):
         _write_wav_atomic(sf_path, x[:end].astype(np.float32), subtype='FLOAT', clip=False)
     for f in st.glob('*.wav'):
         if f.stem not in bufs:
-            f.unlink(missing_ok=True)
+            drop(f)
     manifest['stems'] = new_stems
     _save_manifest(cache_dir, manifest)
 
@@ -1105,7 +1106,7 @@ def _do(a, sc, out, R):
             R['声部'].append({'名': nm, '层': each[nm][0], '乐器': nm.split('·', 1)[1] if '·' in nm else None, '送': round(s, 3), '有': bool(np.abs(x).max() > 0)})
         for f in lis.glob('*.wav'):
             if f.name not in written_lis:
-                f.unlink(missing_ok=True)
+                drop(f)
         manifest['listen_hash'] = listen_hash
         manifest['listen_meta'] = {'听': R['听'], '声部': R['声部']}
         _save_manifest(cache_dir, manifest)

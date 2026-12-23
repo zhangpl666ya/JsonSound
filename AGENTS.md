@@ -7,7 +7,7 @@
 
 ## 编曲：照抄就能用
 
-只要 Python 3.10–3.13（Linux、macOS 上把 `python` 换成 `python3`）。命令都在仓库根目录跑，用哪个 Python 都行，会自己换到装好的环境。
+只要 Python 3.10–3.14（Linux、macOS 上把 `python` 换成 `python3`）。命令都在仓库根目录跑，用哪个 Python 都行，会自己换到装好的环境。
 
 ```
 python 装.py                                      # 只要一次：建环境、装依赖、下 34 MB 录音（CC0）、试出一次声
